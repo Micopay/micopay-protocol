@@ -46,6 +46,9 @@ fn setup_env() -> (
     )
 }
 
+/// labs (E3): margen con el que nace el contrato (15 min), en ledgers.
+const MARGIN: u32 = 15 * 12;
+
 fn make_secret(env: &Env) -> (Bytes, BytesN<32>) {
     let secret = Bytes::from_slice(env, b"test_secret_32_bytes_long_pad__!!");
     let hash: BytesN<32> = env.crypto().sha256(&secret).into();
@@ -129,7 +132,7 @@ fn test_refund_after_timeout() {
     let current = env.ledger().get();
     env.ledger().set(LedgerInfo {
         timestamp: current.timestamp + 120,
-        sequence_number: current.sequence_number + 20,
+        sequence_number: current.sequence_number + 20 + MARGIN,
         ..current
     });
 
@@ -191,7 +194,7 @@ fn test_decline_after_timeout_still_requires_buyer_and_succeeds() {
     let current = env.ledger().get();
     env.ledger().set(LedgerInfo {
         timestamp: current.timestamp + 120,
-        sequence_number: current.sequence_number + 20,
+        sequence_number: current.sequence_number + 20 + MARGIN,
         ..current
     });
 
@@ -429,7 +432,7 @@ fn test_refund_and_decline_end_in_different_states() {
 
     let current = env.ledger().get();
     env.ledger().set(LedgerInfo {
-        sequence_number: current.sequence_number + 20,
+        sequence_number: current.sequence_number + 20 + MARGIN,
         ..current
     });
 
@@ -515,7 +518,17 @@ fn test_e1_invalid_config_is_rejected() {
     let (env, contract_id, _, _, _, _, _) = setup_env();
     let escrow = EscrowFactoryClient::new(&env, &contract_id);
     let ttl_minutes = 518_400 / 12; // un trade no puede vivir mas que su TTL
-    for (min, max) in [(0u32, 10u32), (20, 10), (1, ttl_minutes), (1, u32::MAX)] {
+    // labs (E3): la vida cuenta el margen de 15 min.
+    // labs (E4): y el plazo de disputa de 7 dias.
+    let dispute = 7 * 24 * 60;
+    for (min, max) in [
+        (0u32, 10u32),
+        (20, 10),
+        (1, ttl_minutes),
+        (1, ttl_minutes - 15),
+        (1, ttl_minutes - 15 - dispute),
+        (1, u32::MAX),
+    ] {
         assert_eq!(
             escrow.try_set_timeout_bounds(&min, &max),
             Err(Ok(EscrowError::InvalidConfig)),
@@ -525,7 +538,7 @@ fn test_e1_invalid_config_is_rejected() {
     // Lo rechazado no cambia nada.
     assert_eq!(escrow.timeout_bounds().max_minutes, 1_440);
     // Justo debajo del TTL si se acepta, y min = max tambien.
-    escrow.set_timeout_bounds(&1u32, &(ttl_minutes - 1));
+    escrow.set_timeout_bounds(&1u32, &(ttl_minutes - 15 - dispute - 1));
     escrow.set_timeout_bounds(&60u32, &60u32);
 }
 
@@ -725,7 +738,7 @@ fn test_e7_pause_blocks_lock_only() {
     escrow.decline(&b);
     let current = env.ledger().get();
     env.ledger().set(LedgerInfo {
-        sequence_number: current.sequence_number + 20,
+        sequence_number: current.sequence_number + 20 + MARGIN,
         ..current
     });
     escrow.refund(&c);
@@ -1002,7 +1015,7 @@ fn test_e11_contract_balance_matches_open_trades_plus_fees() {
     check(&[&t3]);
     let current = env.ledger().get();
     env.ledger().set(LedgerInfo {
-        sequence_number: current.sequence_number + 20,
+        sequence_number: current.sequence_number + 20 + MARGIN,
         ..current
     });
     escrow.refund(&t3);
@@ -1207,9 +1220,1182 @@ fn test_e8_extended_trade_refunds_only_at_new_timeout() {
     assert_eq!(escrow.try_refund(&id), Err(Ok(EscrowError::TimeoutNotReached)));
     let current = env.ledger().get();
     env.ledger().set(LedgerInfo {
-        sequence_number: t + 120,
+        sequence_number: t + 120 + MARGIN,
         ..current
     });
     escrow.refund(&id);
     assert_eq!(escrow.get_trade(&id).status, TradeStatus::Refunded);
+}
+
+// ── labs (X1): trade grande con un participante con tier ─────────────────────
+
+mod tier_mock {
+    use crate::types::TierRecord;
+    use soroban_sdk::{contract, contractimpl, contracttype, Address, Env};
+
+    #[contracttype]
+    enum Key {
+        Tier(Address),
+        Calls,
+    }
+
+    /// Hace de `AgentTierRegistry`: devuelve el tier que le pongan y cuenta consultas.
+    #[contract]
+    pub struct MockTierRegistry;
+
+    #[contractimpl]
+    impl MockTierRegistry {
+        pub fn set(env: Env, agent: Address, tier: u32, epoch: u32) {
+            env.storage().instance().set(&Key::Tier(agent), &TierRecord { tier, epoch });
+        }
+
+        pub fn get_tier(env: Env, agent: Address) -> Option<TierRecord> {
+            let calls: u32 = env.storage().instance().get(&Key::Calls).unwrap_or(0);
+            env.storage().instance().set(&Key::Calls, &(calls + 1));
+            env.storage().instance().get(&Key::Tier(agent))
+        }
+
+        pub fn calls(env: Env) -> u32 {
+            env.storage().instance().get(&Key::Calls).unwrap_or(0)
+        }
+    }
+
+    /// Un registro roto: cualquier consulta falla.
+    #[contract]
+    pub struct BrokenTierRegistry;
+
+    #[contractimpl]
+    impl BrokenTierRegistry {
+        pub fn get_tier(_env: Env, _agent: Address) -> Option<TierRecord> {
+            panic!("registro roto")
+        }
+    }
+}
+
+use tier_mock::{BrokenTierRegistry, MockTierRegistry, MockTierRegistryClient};
+
+const BIG: i128 = 10_000_000_000; // 1,000 unidades del token
+const PLATA: u32 = 2;
+
+fn gated() -> (Env, EscrowFactoryClient<'static>, Address, Address, Address, MockTierRegistryClient<'static>) {
+    let (env, contract_id, _, seller, buyer, _, _) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    let registry_id = env.register(MockTierRegistry, ());
+    let registry = MockTierRegistryClient::new(&env, &registry_id);
+    escrow.set_tier_gate(&registry_id, &BIG, &PLATA);
+    (env, escrow, contract_id, seller, buyer, registry)
+}
+
+fn lock_amount(
+    env: &Env,
+    escrow: &EscrowFactoryClient,
+    seller: &Address,
+    buyer: &Address,
+    tag: &[u8],
+    amount: i128,
+) -> Result<BytesN<32>, EscrowError> {
+    let (_, hash) = tagged_hash(env, tag);
+    match escrow.try_lock(seller, buyer, &amount, &0i128, &hash, &120u32) {
+        Ok(Ok(id)) => Ok(id),
+        Err(Ok(e)) => Err(e),
+        other => panic!("resultado inesperado: {:?}", other),
+    }
+}
+
+#[test]
+fn test_x1_below_threshold_does_not_ask() {
+    let (env, escrow, _, seller, buyer, registry) = gated();
+    lock_amount(&env, &escrow, &seller, &buyer, b"chico", BIG - 1).unwrap();
+    assert_eq!(registry.calls(), 0);
+}
+
+#[test]
+fn test_x1_at_threshold_without_tier_fails() {
+    let (env, escrow, _, seller, buyer, registry) = gated();
+    // En el umbral exacto ya se pide tier, y nadie lo tiene.
+    assert_eq!(
+        lock_amount(&env, &escrow, &seller, &buyer, b"justo", BIG),
+        Err(EscrowError::TierRequired),
+    );
+    // (El conteo de consultas no sirve aqui: un lock fallido revierte todo, tambien
+    // el contador del registro simulado.)
+    let _ = registry;
+}
+
+#[test]
+fn test_x1_seller_with_tier_passes() {
+    let (env, escrow, _, seller, buyer, registry) = gated();
+    registry.set(&seller, &PLATA, &1);
+    lock_amount(&env, &escrow, &seller, &buyer, b"vendedor", BIG).unwrap();
+    // Con el vendedor basta: no se consulta al comprador.
+    assert_eq!(registry.calls(), 1);
+}
+
+#[test]
+fn test_x1_low_or_expired_tier_does_not_count() {
+    let (env, escrow, _, seller, buyer, registry) = gated();
+    // Bronce no alcanza para Plata.
+    registry.set(&seller, &1, &1);
+    assert_eq!(
+        lock_amount(&env, &escrow, &seller, &buyer, b"bronce", BIG),
+        Err(EscrowError::TierRequired),
+    );
+    // Oro si alcanza.
+    registry.set(&seller, &3, &1);
+    lock_amount(&env, &escrow, &seller, &buyer, b"oro", BIG).unwrap();
+    // Vencido: el registro real (get_tier, R4) da None, igual que un agente que
+    // nunca probo; ese caso es el de test_x1_at_threshold_without_tier_fails.
+}
+
+#[test]
+fn test_x1_buyer_with_tier_must_sign() {
+    let (env, escrow, contract_id, seller, buyer, registry) = gated();
+    registry.set(&buyer, &PLATA, &1);
+    let (_, hash) = tagged_hash(&env, b"comprador");
+    let invoke = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "lock",
+        args: (seller.clone(), buyer.clone(), BIG, 0i128, hash.clone(), 120u32).into_val(&env),
+        sub_invokes: &[],
+    };
+
+    // Solo firma el vendedor: el comprador con tier tiene que firmar tambien.
+    env.mock_auths(&[auth_for(&seller, &invoke)]);
+    assert!(escrow.try_lock(&seller, &buyer, &BIG, &0i128, &hash, &120u32).is_err());
+
+    env.mock_all_auths();
+    escrow.lock(&seller, &buyer, &BIG, &0i128, &hash, &120u32);
+    assert!(env.auths().iter().any(|(signer, _)| *signer == buyer));
+}
+
+#[test]
+fn test_x1_broken_registry_fails_the_lock() {
+    let (env, contract_id, _, seller, buyer, _, token_id) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_id);
+    let broken = env.register(BrokenTierRegistry, ());
+    escrow.set_tier_gate(&broken, &BIG, &PLATA);
+    let before = token_client.balance(&seller);
+    let (_, hash) = tagged_hash(&env, b"roto");
+    assert!(escrow.try_lock(&seller, &buyer, &BIG, &0i128, &hash, &120u32).is_err());
+    assert_eq!(token_client.balance(&seller), before);
+    // Abajo del umbral no se consulta, asi que pasa aunque el registro este roto.
+    lock_amount(&env, &escrow, &seller, &buyer, b"chico-roto", BIG - 1).unwrap();
+}
+
+#[test]
+fn test_x1_gate_config() {
+    let (env, contract_id, admin, seller, _, _, _) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    let registry = env.register(MockTierRegistry, ());
+    assert_eq!(escrow.tier_gate(), None);
+    for (threshold, tier) in [(0i128, PLATA), (-1, PLATA), (BIG, 0), (BIG, 4)] {
+        assert_eq!(
+            escrow.try_set_tier_gate(&registry, &threshold, &tier),
+            Err(Ok(EscrowError::InvalidConfig)),
+        );
+    }
+
+    let invoke = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "set_tier_gate",
+        args: (registry.clone(), BIG, PLATA).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[auth_for(&seller, &invoke)]);
+    assert!(escrow.try_set_tier_gate(&registry, &BIG, &PLATA).is_err());
+    assert_eq!(escrow.tier_gate(), None);
+    env.mock_auths(&[auth_for(&admin, &invoke)]);
+    escrow.set_tier_gate(&registry, &BIG, &PLATA);
+    assert_eq!(escrow.tier_gate().unwrap().threshold, BIG);
+
+    env.mock_all_auths();
+    escrow.clear_tier_gate();
+    assert_eq!(escrow.tier_gate(), None);
+}
+
+// ── labs (E3): margen antes del reembolso ────────────────────────────────────
+
+fn go_to(env: &Env, sequence: u32) {
+    let current = env.ledger().get();
+    env.ledger().set(LedgerInfo {
+        sequence_number: sequence,
+        ..current
+    });
+}
+
+#[test]
+fn test_e3_default_margin_is_15_minutes() {
+    let (env, contract_id, _, seller, buyer, _, _) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    assert_eq!(escrow.claim_margin(), 15);
+    let (_, hash) = tagged_hash(&env, b"margen");
+    let id = escrow.lock(&seller, &buyer, &1_000i128, &0i128, &hash, &1u32);
+    assert_eq!(escrow.get_trade(&id).margin_ledgers, MARGIN);
+}
+
+#[test]
+fn test_e3_refund_waits_until_grace() {
+    let (env, contract_id, _, seller, buyer, _, token_id) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_id);
+    let before = token_client.balance(&seller);
+    let (_, hash) = tagged_hash(&env, b"g");
+    let id = escrow.lock(&seller, &buyer, &1_000i128, &8i128, &hash, &1u32);
+    let t = escrow.get_trade(&id).timeout_ledger;
+    let g = t + MARGIN;
+
+    go_to(&env, t - 1);
+    assert_eq!(escrow.try_refund(&id), Err(Ok(EscrowError::TimeoutNotReached)));
+    go_to(&env, t);
+    assert_eq!(escrow.try_refund(&id), Err(Ok(EscrowError::ClaimWindowOpen)));
+    go_to(&env, g - 1);
+    assert_eq!(escrow.try_refund(&id), Err(Ok(EscrowError::ClaimWindowOpen)));
+    go_to(&env, g);
+    escrow.refund(&id);
+    assert_eq!(escrow.get_trade(&id).status, TradeStatus::Refunded);
+    assert_eq!(token_client.balance(&seller), before);
+}
+
+#[test]
+fn test_e3_release_and_decline_work_inside_the_margin() {
+    let (env, contract_id, _, seller, buyer, _, token_id) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_id);
+    let (secret, hash) = tagged_hash(&env, b"cobra");
+    let paid = escrow.lock(&seller, &buyer, &1_000i128, &8i128, &hash, &1u32);
+    let (_, hash2) = tagged_hash(&env, b"rechaza");
+    let declined = escrow.lock(&seller, &buyer, &1_000i128, &0i128, &hash2, &1u32);
+    let t = escrow.get_trade(&paid).timeout_ledger;
+
+    // Ya vencio, pero sigue el margen: el comprador cobra con el secreto.
+    go_to(&env, t + MARGIN - 1);
+    escrow.release(&paid, &secret);
+    assert_eq!(token_client.balance(&buyer), 1_000);
+    escrow.decline(&declined);
+    assert_eq!(escrow.get_trade(&declined).status, TradeStatus::Declined);
+    // Y despues de cobrar, el reembolso ya no puede llevarse el dinero.
+    go_to(&env, t + MARGIN);
+    assert_eq!(escrow.try_refund(&paid), Err(Ok(EscrowError::TradeNotLocked)));
+}
+
+#[test]
+fn test_e3_margin_config() {
+    let (env, contract_id, admin, seller, _, _, _) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    // Margen 0, o tan grande que el trade viviria mas que su TTL.
+    assert_eq!(escrow.try_set_claim_margin(&0), Err(Ok(EscrowError::InvalidConfig)));
+    let too_long = 518_400 / 12 - 1_440 - 7 * 24 * 60; // E4: cuenta la disputa
+    assert_eq!(escrow.try_set_claim_margin(&too_long), Err(Ok(EscrowError::InvalidConfig)));
+    escrow.set_claim_margin(&(too_long - 1));
+    // Con ese margen, un maximo mas largo ya no cabe.
+    assert_eq!(
+        escrow.try_set_timeout_bounds(&1, &1_441),
+        Err(Ok(EscrowError::InvalidConfig)),
+    );
+    escrow.set_claim_margin(&30);
+    assert_eq!(escrow.claim_margin(), 30);
+
+    let invoke = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "set_claim_margin",
+        args: (60u32,).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[auth_for(&seller, &invoke)]);
+    assert!(escrow.try_set_claim_margin(&60).is_err());
+    assert_eq!(escrow.claim_margin(), 30);
+    env.mock_auths(&[auth_for(&admin, &invoke)]);
+    escrow.set_claim_margin(&60);
+    assert_eq!(escrow.claim_margin(), 60);
+}
+
+#[test]
+fn test_e3_new_margin_does_not_touch_open_trades() {
+    let (env, contract_id, _, seller, buyer, _, _) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    let (_, hash) = tagged_hash(&env, b"viejo");
+    let id = escrow.lock(&seller, &buyer, &1_000i128, &0i128, &hash, &1u32);
+    let t = escrow.get_trade(&id).timeout_ledger;
+    escrow.set_claim_margin(&60);
+    assert_eq!(escrow.get_trade(&id).margin_ledgers, MARGIN);
+    go_to(&env, t + MARGIN);
+    escrow.refund(&id);
+}
+
+#[test]
+fn test_e3_extended_trade_keeps_its_margin() {
+    let (env, contract_id, _, seller, buyer, _, _) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    let (_, hash) = tagged_hash(&env, b"extendido");
+    let id = escrow.lock(&seller, &buyer, &1_000i128, &0i128, &hash, &1u32);
+    let t = escrow.get_trade(&id).timeout_ledger;
+    escrow.extend(&id, &(t + 120));
+    go_to(&env, t + 120 + MARGIN - 1);
+    assert_eq!(escrow.try_refund(&id), Err(Ok(EscrowError::ClaimWindowOpen)));
+    go_to(&env, t + 120 + MARGIN);
+    escrow.refund(&id);
+}
+
+// ── labs (E4): "ya pague" ─────────────────────────────────────────────────────
+
+const DISPUTE: u32 = 7 * 24 * 60 * 12;
+
+fn trade_at_t(tag: &[u8]) -> (Env, EscrowFactoryClient<'static>, Address, Address, Address, BytesN<32>, Bytes, u32) {
+    let (env, contract_id, _, seller, buyer, _, _) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    let (secret, hash) = tagged_hash(&env, tag);
+    let id = escrow.lock(&seller, &buyer, &1_000i128, &8i128, &hash, &1u32);
+    let t = escrow.get_trade(&id).timeout_ledger;
+    (env, escrow, contract_id, seller, buyer, id, secret, t)
+}
+
+#[test]
+fn test_e4_default_window_is_7_days() {
+    let (_, escrow, _, _, _, id, _, _) = trade_at_t(b"siete");
+    assert_eq!(escrow.dispute_window(), 7 * 24 * 60);
+    let trade = escrow.get_trade(&id);
+    assert_eq!(trade.dispute_ledgers, DISPUTE);
+    assert_eq!(trade.dispute_deadline, 0);
+}
+
+#[test]
+fn test_e4_only_between_t_and_g() {
+    let (env, escrow, _, _, _, id, _, t) = trade_at_t(b"ventana");
+    go_to(&env, t - 1);
+    assert_eq!(escrow.try_report_paid(&id), Err(Ok(EscrowError::TimeoutNotReached)));
+    go_to(&env, t + MARGIN);
+    assert_eq!(escrow.try_report_paid(&id), Err(Ok(EscrowError::ClaimWindowClosed)));
+    assert_eq!(escrow.get_trade(&id).status, TradeStatus::Locked);
+    go_to(&env, t);
+    assert_eq!(escrow.report_paid(&id), t + DISPUTE);
+    let trade = escrow.get_trade(&id);
+    assert_eq!(trade.status, TradeStatus::Disputed);
+    assert_eq!(trade.dispute_deadline, t + DISPUTE);
+}
+
+#[test]
+fn test_e4_only_the_buyer_reports() {
+    let (env, escrow, contract_id, seller, buyer, id, _, t) = trade_at_t(b"firma");
+    go_to(&env, t);
+    let invoke = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "report_paid",
+        args: (id.clone(),).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[auth_for(&seller, &invoke)]);
+    assert!(escrow.try_report_paid(&id).is_err());
+    assert_eq!(escrow.get_trade(&id).status, TradeStatus::Locked);
+    env.mock_auths(&[auth_for(&buyer, &invoke)]);
+    escrow.report_paid(&id);
+    assert_eq!(escrow.get_trade(&id).status, TradeStatus::Disputed);
+}
+
+#[test]
+fn test_e4_cannot_report_twice() {
+    let (env, escrow, _, _, _, id, _, t) = trade_at_t(b"dos");
+    go_to(&env, t);
+    escrow.report_paid(&id);
+    go_to(&env, t + 1);
+    assert_eq!(escrow.try_report_paid(&id), Err(Ok(EscrowError::TradeNotLocked)));
+    assert_eq!(escrow.get_trade(&id).dispute_deadline, t + DISPUTE);
+}
+
+#[test]
+fn test_e4_race_with_refund_at_g_minus_1() {
+    // Reporte primero: el reembolso ya no puede.
+    let (env, escrow, _, _, _, id, _, t) = trade_at_t(b"g1-a");
+    go_to(&env, t + MARGIN - 1);
+    escrow.report_paid(&id);
+    assert_eq!(escrow.try_refund(&id), Err(Ok(EscrowError::DisputeOpen)));
+
+    // Reembolso primero: falla por el margen, y el reporte si entra.
+    let (env2, escrow2, _, _, _, id2, _, t2) = trade_at_t(b"g1-b");
+    go_to(&env2, t2 + MARGIN - 1);
+    assert_eq!(escrow2.try_refund(&id2), Err(Ok(EscrowError::ClaimWindowOpen)));
+    escrow2.report_paid(&id2);
+    assert_eq!(escrow2.get_trade(&id2).status, TradeStatus::Disputed);
+}
+
+#[test]
+fn test_e4_race_with_refund_at_g() {
+    // En G el margen termino: el reporte llega tarde y el reembolso pasa.
+    let (env, escrow, _, _, _, id, _, t) = trade_at_t(b"g-a");
+    go_to(&env, t + MARGIN);
+    assert_eq!(escrow.try_report_paid(&id), Err(Ok(EscrowError::ClaimWindowClosed)));
+    escrow.refund(&id);
+    assert_eq!(escrow.get_trade(&id).status, TradeStatus::Refunded);
+
+    let (env2, escrow2, _, _, _, id2, _, t2) = trade_at_t(b"g-b");
+    go_to(&env2, t2 + MARGIN);
+    escrow2.refund(&id2);
+    assert_eq!(escrow2.try_report_paid(&id2), Err(Ok(EscrowError::TradeNotLocked)));
+}
+
+#[test]
+fn test_e4_refund_waits_until_d() {
+    let (env, escrow, _, seller, _, id, _, t) = trade_at_t(b"d");
+    let token_client = token::Client::new(&env, &escrow_token(&env, &escrow, &id));
+    let before = token_client.balance(&seller);
+    let report = t + MARGIN - 1;
+    go_to(&env, report);
+    let d = escrow.report_paid(&id);
+    assert_eq!(d, report + DISPUTE);
+    go_to(&env, d - 1);
+    assert_eq!(escrow.try_refund(&id), Err(Ok(EscrowError::DisputeOpen)));
+    // Desde D, si nadie resolvio, el vendedor recupera monto + comision.
+    go_to(&env, d);
+    escrow.refund(&id);
+    assert_eq!(escrow.get_trade(&id).status, TradeStatus::Refunded);
+    assert_eq!(token_client.balance(&seller), before + 1_008);
+}
+
+#[test]
+fn test_e4_deadline_never_before_g() {
+    // Con un plazo de disputa mas corto que el margen, D se queda en G.
+    let (env, contract_id, _, seller, buyer, _, _) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    escrow.set_claim_margin(&60);
+    escrow.set_dispute_window(&1);
+    let (_, hash) = tagged_hash(&env, b"corto");
+    let id = escrow.lock(&seller, &buyer, &1_000i128, &0i128, &hash, &1u32);
+    let t = escrow.get_trade(&id).timeout_ledger;
+    go_to(&env, t);
+    assert_eq!(escrow.report_paid(&id), t + 60 * 12);
+    go_to(&env, t + 60 * 12 - 1);
+    assert_eq!(escrow.try_refund(&id), Err(Ok(EscrowError::DisputeOpen)));
+}
+
+#[test]
+fn test_e4_buyer_can_still_release_or_decline_in_dispute() {
+    let (env, escrow, _, _, buyer, id, secret, t) = trade_at_t(b"cobra-disputa");
+    go_to(&env, t);
+    escrow.report_paid(&id);
+    escrow.release(&id, &secret);
+    assert_eq!(escrow.get_trade(&id).status, TradeStatus::Released);
+    assert_eq!(token::Client::new(&env, &escrow_token(&env, &escrow, &id)).balance(&buyer), 1_000);
+    assert_eq!(escrow.accrued_fees(), 8);
+
+    let (env2, escrow2, _, _, _, id2, _, t2) = trade_at_t(b"rechaza-disputa");
+    go_to(&env2, t2);
+    escrow2.report_paid(&id2);
+    escrow2.accept(&id2);
+    escrow2.decline(&id2);
+    assert_eq!(escrow2.get_trade(&id2).status, TradeStatus::Declined);
+}
+
+#[test]
+fn test_e4_disputed_trade_cannot_be_extended_and_reports_in_pause() {
+    let (env, escrow, _, _, _, id, _, t) = trade_at_t(b"pausa");
+    escrow.pause();
+    go_to(&env, t);
+    escrow.report_paid(&id);
+    escrow.unpause();
+    assert_eq!(escrow.try_extend(&id, &(t + 120)), Err(Ok(EscrowError::TradeNotLocked)));
+}
+
+#[test]
+fn test_e4_report_keeps_the_trade_alive_until_d() {
+    use soroban_sdk::testutils::storage::Persistent as _;
+    let (env, escrow, contract_id, _, _, id, _, t) = trade_at_t(b"vida");
+    go_to(&env, t);
+    let d = escrow.report_paid(&id);
+    let ttl = env.as_contract(&contract_id, || {
+        env.storage().persistent().get_ttl(&DataKey::Trade(id.clone()))
+    });
+    assert!(t + ttl > d, "el trade se archivaria antes de D");
+    // El reporte deja al trade con la vida completa (~30 dias), no con lo que le
+    // quedaba del lock.
+    assert_eq!(ttl, 518_400);
+}
+
+#[test]
+fn test_e4_new_window_does_not_touch_open_trades() {
+    let (env, escrow, _, _, _, id, _, t) = trade_at_t(b"plazo-viejo");
+    escrow.set_dispute_window(&60);
+    go_to(&env, t);
+    assert_eq!(escrow.report_paid(&id), t + DISPUTE);
+}
+
+#[test]
+fn test_e4_window_config() {
+    let (env, contract_id, admin, seller, _, _, _) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    assert_eq!(escrow.try_set_dispute_window(&0), Err(Ok(EscrowError::InvalidConfig)));
+    let too_long = 518_400 / 12 - 1_440 - 15;
+    assert_eq!(escrow.try_set_dispute_window(&too_long), Err(Ok(EscrowError::InvalidConfig)));
+    escrow.set_dispute_window(&(too_long - 1));
+
+    let invoke = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "set_dispute_window",
+        args: (60u32,).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[auth_for(&seller, &invoke)]);
+    assert!(escrow.try_set_dispute_window(&60).is_err());
+    env.mock_auths(&[auth_for(&admin, &invoke)]);
+    escrow.set_dispute_window(&60);
+    assert_eq!(escrow.dispute_window(), 60);
+}
+
+fn escrow_token(env: &Env, escrow: &EscrowFactoryClient, _id: &BytesN<32>) -> Address {
+    env.as_contract(&escrow.address, || {
+        env.storage().instance().get::<_, Address>(&DataKey::TokenId).unwrap()
+    })
+}
+
+// ── labs (E5): arbitro (experimento) ──────────────────────────────────────────
+
+/// Trade en disputa con arbitro. Devuelve tambien el token y el D del trade.
+fn disputed_with_arbiter(
+    tag: &[u8],
+) -> (Env, EscrowFactoryClient<'static>, Address, Address, Address, Address, BytesN<32>, Bytes, u32, Address) {
+    let (env, contract_id, _, seller, buyer, _, token_id) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    let arbiter = Address::generate(&env);
+    escrow.set_arbiter(&arbiter);
+    let (secret, hash) = tagged_hash(&env, tag);
+    let id = escrow.lock(&seller, &buyer, &1_000i128, &8i128, &hash, &1u32);
+    let t = escrow.get_trade(&id).timeout_ledger;
+    go_to(&env, t);
+    let d = escrow.report_paid(&id);
+    (env, escrow, contract_id, seller, buyer, arbiter, id, secret, d, token_id)
+}
+
+#[test]
+fn test_e5_resolve_to_buyer_and_to_seller() {
+    let (env, escrow, contract_id, _, buyer, _, id, _, _, token_id) = disputed_with_arbiter(b"comprador");
+    let token_client = token::Client::new(&env, &token_id);
+    escrow.resolve(&id, &true);
+    assert_eq!(escrow.get_trade(&id).status, TradeStatus::Resolved);
+    assert_eq!(token_client.balance(&buyer), 1_000);
+    assert_eq!(escrow.accrued_fees(), 8);
+    assert_eq!(token_client.balance(&contract_id), 8);
+
+    let (env2, escrow2, contract_id2, seller2, buyer2, _, id2, _, _, token_id2) = disputed_with_arbiter(b"vendedor");
+    let token_client2 = token::Client::new(&env2, &token_id2);
+    let before = token_client2.balance(&seller2);
+    escrow2.resolve(&id2, &false);
+    assert_eq!(token_client2.balance(&seller2), before + 1_008);
+    assert_eq!(token_client2.balance(&buyer2), 0);
+    assert_eq!(escrow2.accrued_fees(), 0);
+    assert_eq!(token_client2.balance(&contract_id2), 0);
+}
+
+#[test]
+fn test_e5_only_the_stored_arbiter_resolves() {
+    let (env, escrow, contract_id, seller, buyer, arbiter, id, _, _, _) = disputed_with_arbiter(b"firma");
+    let invoke = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "resolve",
+        args: (id.clone(), true).into_val(&env),
+        sub_invokes: &[],
+    };
+    for who in [&seller, &buyer] {
+        env.mock_auths(&[auth_for(who, &invoke)]);
+        assert!(escrow.try_resolve(&id, &true).is_err());
+    }
+    // Un arbitro nuevo no sirve en un trade viejo, ni el admin.
+    env.mock_all_auths();
+    let new_arbiter = Address::generate(&env);
+    escrow.set_arbiter(&new_arbiter);
+    env.mock_auths(&[auth_for(&new_arbiter, &invoke)]);
+    assert!(escrow.try_resolve(&id, &true).is_err());
+    assert_eq!(escrow.get_trade(&id).status, TradeStatus::Disputed);
+    env.mock_auths(&[auth_for(&arbiter, &invoke)]);
+    escrow.resolve(&id, &true);
+    assert_eq!(escrow.get_trade(&id).status, TradeStatus::Resolved);
+}
+
+#[test]
+fn test_e5_only_in_dispute_and_only_once() {
+    let (env, escrow, _, seller, buyer, _, id, _, _, _) = disputed_with_arbiter(b"una");
+    escrow.resolve(&id, &false);
+    assert_eq!(escrow.try_resolve(&id, &true), Err(Ok(EscrowError::TradeNotLocked)));
+    assert_eq!(escrow.try_refund(&id), Err(Ok(EscrowError::TradeNotLocked)));
+
+    // Un trade sin reporte no se resuelve.
+    let (_, hash) = tagged_hash(&env, b"sin-reporte");
+    let locked = escrow.lock(&seller, &buyer, &1_000i128, &0i128, &hash, &1u32);
+    assert_eq!(escrow.try_resolve(&locked, &true), Err(Ok(EscrowError::NotDisputed)));
+}
+
+#[test]
+fn test_e5_without_arbiter_refund_at_d_is_the_exit() {
+    let (env, contract_id, _, seller, buyer, _, token_id) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_id);
+    let before = token_client.balance(&seller);
+    let (_, hash) = tagged_hash(&env, b"sin-arbitro");
+    let id = escrow.lock(&seller, &buyer, &1_000i128, &8i128, &hash, &1u32);
+    assert_eq!(escrow.get_trade(&id).arbiter, None);
+    go_to(&env, escrow.get_trade(&id).timeout_ledger);
+    let d = escrow.report_paid(&id);
+    assert_eq!(escrow.try_resolve(&id, &true), Err(Ok(EscrowError::NoArbiter)));
+    go_to(&env, d);
+    escrow.refund(&id);
+    assert_eq!(token_client.balance(&seller), before);
+}
+
+#[test]
+fn test_e5_arbiter_that_never_acts() {
+    let (env, escrow, _, _, _, _, id, _, d, _) = disputed_with_arbiter(b"no-actua");
+    go_to(&env, d - 1);
+    assert_eq!(escrow.try_refund(&id), Err(Ok(EscrowError::DisputeOpen)));
+    go_to(&env, d);
+    escrow.refund(&id);
+    assert_eq!(escrow.get_trade(&id).status, TradeStatus::Refunded);
+    assert_eq!(escrow.try_resolve(&id, &true), Err(Ok(EscrowError::TradeNotLocked)));
+}
+
+#[test]
+fn test_e5_races_with_release_and_refund() {
+    // release primero: el arbitro ya no puede.
+    let (_, escrow, _, _, _, _, id, secret, _, _) = disputed_with_arbiter(b"release-1");
+    escrow.release(&id, &secret);
+    assert_eq!(escrow.try_resolve(&id, &false), Err(Ok(EscrowError::TradeNotLocked)));
+    // resolve primero: el comprador ya no puede cobrar con el secreto.
+    let (_, escrow, _, _, _, _, id, secret, _, _) = disputed_with_arbiter(b"release-2");
+    escrow.resolve(&id, &false);
+    assert_eq!(escrow.try_release(&id, &secret), Err(Ok(EscrowError::TradeNotLocked)));
+    // En D: refund primero y luego resolve, y al reves.
+    let (env, escrow, _, _, _, _, id, _, d, _) = disputed_with_arbiter(b"refund-1");
+    go_to(&env, d);
+    escrow.refund(&id);
+    assert_eq!(escrow.try_resolve(&id, &true), Err(Ok(EscrowError::TradeNotLocked)));
+    let (env, escrow, _, _, _, _, id, _, d, _) = disputed_with_arbiter(b"refund-2");
+    go_to(&env, d);
+    escrow.resolve(&id, &true);
+    assert_eq!(escrow.try_refund(&id), Err(Ok(EscrowError::TradeNotLocked)));
+}
+
+#[test]
+fn test_e5_arbiter_cannot_be_a_party() {
+    let (env, contract_id, _, seller, buyer, _, token_id) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    let token_client = token::Client::new(&env, &token_id);
+    let before = token_client.balance(&seller);
+    for (i, party) in [&seller, &buyer].into_iter().enumerate() {
+        escrow.set_arbiter(party);
+        let (_, hash) = tagged_hash(&env, &[b'p', i as u8]);
+        assert_eq!(
+            escrow.try_lock(&seller, &buyer, &1_000i128, &0i128, &hash, &1u32),
+            Err(Ok(EscrowError::ArbiterIsParty)),
+        );
+    }
+    assert_eq!(token_client.balance(&seller), before);
+}
+
+#[test]
+fn test_e5_only_admin_sets_arbiter() {
+    let (env, contract_id, admin, seller, _, _, _) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    assert_eq!(escrow.arbiter(), None);
+    let arbiter = Address::generate(&env);
+    let invoke = MockAuthInvoke {
+        contract: &contract_id,
+        fn_name: "set_arbiter",
+        args: (arbiter.clone(),).into_val(&env),
+        sub_invokes: &[],
+    };
+    env.mock_auths(&[auth_for(&seller, &invoke)]);
+    assert!(escrow.try_set_arbiter(&arbiter).is_err());
+    assert_eq!(escrow.arbiter(), None);
+    env.mock_auths(&[auth_for(&admin, &invoke)]);
+    escrow.set_arbiter(&arbiter);
+    assert_eq!(escrow.arbiter(), Some(arbiter));
+}
+
+#[test]
+fn test_e5_resolve_works_in_pause() {
+    let (_, escrow, _, _, _, _, id, _, _, _) = disputed_with_arbiter(b"pausa");
+    escrow.pause();
+    escrow.resolve(&id, &true);
+    assert_eq!(escrow.get_trade(&id).status, TradeStatus::Resolved);
+}
+
+// ── labs (E6): contador de operaciones ───────────────────────────────────────
+
+fn stats_of(c: u32, r: u32, d: u32, o: u32, l: u32) -> Stats {
+    Stats {
+        completed: c,
+        refunded: r,
+        declined: d,
+        disputes_opened: o,
+        disputes_lost: l,
+    }
+}
+
+/// Trade aceptado (o no) con arbitro, listo para cerrarse.
+fn stats_trade(
+    env: &Env,
+    escrow: &EscrowFactoryClient,
+    seller: &Address,
+    buyer: &Address,
+    tag: &[u8],
+    accept: bool,
+) -> (BytesN<32>, Bytes) {
+    let (secret, hash) = tagged_hash(env, tag);
+    let id = escrow.lock(seller, buyer, &1_000i128, &8i128, &hash, &1u32);
+    if accept {
+        escrow.accept(&id);
+    }
+    (id, secret)
+}
+
+fn stats_env() -> (Env, EscrowFactoryClient<'static>, Address, Address) {
+    let (env, contract_id, _, seller, buyer, _, _) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    escrow.set_arbiter(&Address::generate(&env));
+    (env, escrow, seller, buyer)
+}
+
+#[test]
+fn test_e6_new_address_is_zero() {
+    let (env, escrow, _, _) = stats_env();
+    assert_eq!(escrow.stats(&Address::generate(&env)), Stats::default());
+}
+
+#[test]
+fn test_e6_each_exit_adds_what_it_should() {
+    let (env, escrow, seller, buyer) = stats_env();
+    let (a, sa) = stats_trade(&env, &escrow, &seller, &buyer, b"a", true);
+    escrow.release(&a, &sa);
+    assert_eq!(escrow.stats(&seller), stats_of(1, 0, 0, 0, 0));
+    assert_eq!(escrow.stats(&buyer), stats_of(1, 0, 0, 0, 0));
+
+    let (b, _) = stats_trade(&env, &escrow, &seller, &buyer, b"b", true);
+    escrow.decline(&b);
+    assert_eq!(escrow.stats(&seller), stats_of(1, 0, 1, 0, 0));
+
+    let (c, _) = stats_trade(&env, &escrow, &seller, &buyer, b"c", true);
+    go_to(&env, escrow.get_trade(&c).timeout_ledger + MARGIN);
+    escrow.refund(&c);
+    assert_eq!(escrow.stats(&seller), stats_of(1, 1, 1, 0, 0));
+    assert_eq!(escrow.stats(&buyer), stats_of(1, 1, 1, 0, 0));
+}
+
+#[test]
+fn test_e6_disputes_opened_and_lost() {
+    let (env, escrow, seller, buyer) = stats_env();
+    // Gana el comprador: pierde el vendedor.
+    let (a, _) = stats_trade(&env, &escrow, &seller, &buyer, b"gana-comprador", true);
+    let (b, _) = stats_trade(&env, &escrow, &seller, &buyer, b"gana-vendedor", true);
+    let (c, _) = stats_trade(&env, &escrow, &seller, &buyer, b"nadie-resuelve", true);
+    go_to(&env, escrow.get_trade(&a).timeout_ledger);
+    escrow.report_paid(&a);
+    escrow.report_paid(&b);
+    let d = escrow.report_paid(&c);
+    assert_eq!(escrow.stats(&seller), stats_of(0, 0, 0, 3, 0));
+    assert_eq!(escrow.stats(&buyer), stats_of(0, 0, 0, 3, 0));
+
+    escrow.resolve(&a, &true);
+    assert_eq!(escrow.stats(&seller), stats_of(0, 0, 0, 3, 1));
+    assert_eq!(escrow.stats(&buyer), stats_of(0, 0, 0, 3, 0));
+    escrow.resolve(&b, &false);
+    assert_eq!(escrow.stats(&buyer), stats_of(0, 0, 0, 3, 1));
+
+    // Reembolso en D sin resolve: suma reembolso, no disputa perdida.
+    go_to(&env, d);
+    escrow.refund(&c);
+    assert_eq!(escrow.stats(&seller), stats_of(0, 1, 0, 3, 1));
+    assert_eq!(escrow.stats(&buyer), stats_of(0, 1, 0, 3, 1));
+}
+
+#[test]
+fn test_e6_unaccepted_trade_does_not_count() {
+    let (env, escrow, seller, buyer) = stats_env();
+    let (a, sa) = stats_trade(&env, &escrow, &seller, &buyer, b"a", false);
+    escrow.release(&a, &sa);
+    let (b, _) = stats_trade(&env, &escrow, &seller, &buyer, b"b", false);
+    escrow.decline(&b);
+    let (c, _) = stats_trade(&env, &escrow, &seller, &buyer, b"c", false);
+    let (e, _) = stats_trade(&env, &escrow, &seller, &buyer, b"e", false);
+    go_to(&env, escrow.get_trade(&c).timeout_ledger);
+    escrow.report_paid(&c);
+    escrow.resolve(&c, &true);
+    go_to(&env, escrow.get_trade(&e).timeout_ledger + MARGIN);
+    escrow.refund(&e);
+    assert_eq!(escrow.stats(&seller), Stats::default());
+    assert_eq!(escrow.stats(&buyer), Stats::default());
+}
+
+#[test]
+fn test_e6_rejected_close_does_not_add() {
+    let (env, escrow, seller, buyer) = stats_env();
+    let (a, sa) = stats_trade(&env, &escrow, &seller, &buyer, b"a", true);
+    escrow.release(&a, &sa);
+    let before = escrow.stats(&seller);
+    // Segundo cierre, secreto malo y reembolso antes de tiempo: todos fallan.
+    assert!(escrow.try_release(&a, &sa).is_err());
+    assert!(escrow.try_decline(&a).is_err());
+    assert!(escrow.try_refund(&a).is_err());
+    let (b, _) = stats_trade(&env, &escrow, &seller, &buyer, b"b", true);
+    assert!(escrow.try_release(&b, &Bytes::from_slice(&env, b"malo")).is_err());
+    assert!(escrow.try_refund(&b).is_err());
+    assert!(escrow.try_report_paid(&b).is_err());
+    assert_eq!(escrow.stats(&seller), before);
+    assert_eq!(escrow.stats(&buyer), before);
+}
+
+#[test]
+fn test_e6_stats_are_per_address() {
+    let (env, escrow, seller, buyer) = stats_env();
+    let other_buyer = Address::generate(&env);
+    let (a, sa) = stats_trade(&env, &escrow, &seller, &buyer, b"a", true);
+    escrow.release(&a, &sa);
+    let (b, sb) = stats_trade(&env, &escrow, &seller, &other_buyer, b"b", true);
+    escrow.release(&b, &sb);
+    assert_eq!(escrow.stats(&seller), stats_of(2, 0, 0, 0, 0));
+    assert_eq!(escrow.stats(&buyer), stats_of(1, 0, 0, 0, 0));
+    assert_eq!(escrow.stats(&other_buyer), stats_of(1, 0, 0, 0, 0));
+}
+
+// ── labs (E10): eventos de lo nuevo ──────────────────────────────────────────
+
+/// Los eventos que emitio el escrow en la ultima llamada (sin los del token).
+fn escrow_events(env: &Env, escrow: &EscrowFactoryClient) -> soroban_sdk::testutils::ContractEvents {
+    use soroban_sdk::testutils::Events as _;
+    env.events().all().filter_by_contract(&escrow.address)
+}
+
+fn one_event<T, D>(env: &Env, escrow: &EscrowFactoryClient, topics: T, data: D) -> soroban_sdk::Vec<(Address, soroban_sdk::Vec<soroban_sdk::Val>, soroban_sdk::Val)>
+where
+    T: IntoVal<Env, soroban_sdk::Vec<soroban_sdk::Val>>,
+    D: IntoVal<Env, soroban_sdk::Val>,
+{
+    soroban_sdk::vec![env, (escrow.address.clone(), topics.into_val(env), data.into_val(env))]
+}
+
+#[test]
+fn test_e10_disputed_carries_the_real_deadline() {
+    let (env, escrow, _, _, buyer, id, _, t) = trade_at_t(b"ev-disputa");
+    go_to(&env, t + 5);
+    let d = escrow.report_paid(&id);
+    assert_eq!(d, t + 5 + DISPUTE);
+    assert_eq!(
+        escrow_events(&env, &escrow),
+        one_event(&env, &escrow, (symbol_short!("disputed"),), (id.clone(), buyer, d)),
+    );
+}
+
+#[test]
+fn test_e10_resolved_carries_real_recipient_and_fee() {
+    let (env, escrow, _, _, buyer, arbiter, id, _, _, _) = disputed_with_arbiter(b"ev-comprador");
+    escrow.resolve(&id, &true);
+    assert_eq!(
+        escrow_events(&env, &escrow),
+        one_event(
+            &env,
+            &escrow,
+            (symbol_short!("resolved"),),
+            (id.clone(), arbiter, buyer, 1_000i128, 8i128),
+        ),
+    );
+
+    let (env, escrow, _, seller, _, arbiter, id, _, _, _) = disputed_with_arbiter(b"ev-vendedor");
+    escrow.resolve(&id, &false);
+    assert_eq!(
+        escrow_events(&env, &escrow),
+        one_event(
+            &env,
+            &escrow,
+            (symbol_short!("resolved"),),
+            (id.clone(), arbiter, seller, 1_008i128, 0i128),
+        ),
+    );
+}
+
+#[test]
+fn test_e10_admin_events() {
+    let (env, contract_id, admin, _, _, _, _) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    let unit = ();
+    escrow.pause();
+    assert_eq!(escrow_events(&env, &escrow), one_event(&env, &escrow, (symbol_short!("paused"),), unit));
+    escrow.unpause();
+    assert_eq!(escrow_events(&env, &escrow), one_event(&env, &escrow, (symbol_short!("unpaused"),), unit));
+
+    let arbiter = Address::generate(&env);
+    escrow.set_arbiter(&arbiter);
+    assert_eq!(
+        escrow_events(&env, &escrow),
+        one_event(&env, &escrow, (symbol_short!("arbiter"),), arbiter),
+    );
+
+    let next = Address::generate(&env);
+    escrow.propose_admin(&next);
+    assert_eq!(
+        escrow_events(&env, &escrow),
+        one_event(&env, &escrow, (symbol_short!("adm_prop"),), next.clone()),
+    );
+    escrow.accept_admin();
+    // Lleva al admin anterior real, que la llamada no recibe como argumento.
+    assert_eq!(
+        escrow_events(&env, &escrow),
+        one_event(&env, &escrow, (symbol_short!("adm_acc"),), (admin, next)),
+    );
+}
+
+#[test]
+fn test_e10_trade_events() {
+    let (env, contract_id, _, seller, buyer, platform_wallet, _) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    let (secret, hash) = tagged_hash(&env, b"ev-trade");
+    let id = escrow.lock(&seller, &buyer, &1_000i128, &8i128, &hash, &1u32);
+    let t = escrow.get_trade(&id).timeout_ledger;
+
+    escrow.accept(&id);
+    assert_eq!(
+        escrow_events(&env, &escrow),
+        one_event(&env, &escrow, (symbol_short!("accepted"),), (id.clone(), buyer.clone())),
+    );
+    escrow.extend(&id, &(t + 60));
+    assert_eq!(
+        escrow_events(&env, &escrow),
+        one_event(&env, &escrow, (symbol_short!("extended"),), (id.clone(), t, t + 60)),
+    );
+
+    escrow.release(&id, &secret);
+    // Lo cobrado es lo acumulado, no un monto que mande quien llama.
+    escrow.claim_fees(&platform_wallet);
+    assert_eq!(
+        escrow_events(&env, &escrow),
+        one_event(&env, &escrow, (symbol_short!("fees"),), (platform_wallet.clone(), 8i128)),
+    );
+    // Sin nada que cobrar no hay evento.
+    escrow.claim_fees(&platform_wallet);
+    assert_eq!(escrow_events(&env, &escrow).events().len(), 0);
+}
+
+#[test]
+fn test_e10_failed_call_leaves_no_event() {
+    let (env, escrow, _, _, _, id, _, t) = trade_at_t(b"ev-falla");
+    go_to(&env, t - 1);
+    assert!(escrow.try_report_paid(&id).is_err());
+    assert_eq!(escrow_events(&env, &escrow).events().len(), 0);
+    assert!(escrow.try_extend(&id, &(t - 2)).is_err());
+    assert_eq!(escrow_events(&env, &escrow).events().len(), 0);
+    assert!(escrow.try_resolve(&id, &true).is_err());
+    assert_eq!(escrow_events(&env, &escrow).events().len(), 0);
+}
+
+// ── Tabla de estados completa (plan, antes de desplegar E3–E5) ───────────────
+//
+// Cada celda usa un trade nuevo: estado y momento (fila) x funcion (columna), con y
+// sin pausa. En cada celda se revisa el resultado, el estado del trade despues y
+// que el saldo del contrato = monto + comision de los trades abiertos + comisiones
+// acumuladas (regla de E11).
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Row {
+    LockedBeforeT,
+    LockedBeforeG,
+    LockedFromG,
+    DisputedBeforeD,
+    DisputedFromD,
+    Released,
+    Refunded,
+    Declined,
+    Resolved,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Call {
+    Release,
+    Decline,
+    Refund,
+    ReportPaid,
+    Extend,
+    Resolve,
+}
+
+const ROWS: [Row; 9] = [
+    Row::LockedBeforeT,
+    Row::LockedBeforeG,
+    Row::LockedFromG,
+    Row::DisputedBeforeD,
+    Row::DisputedFromD,
+    Row::Released,
+    Row::Refunded,
+    Row::Declined,
+    Row::Resolved,
+];
+
+const CALLS: [Call; 6] = [
+    Call::Release,
+    Call::Decline,
+    Call::Refund,
+    Call::ReportPaid,
+    Call::Extend,
+    Call::Resolve,
+];
+
+/// Lo que dice la tabla del plan para cada celda.
+fn expected(row: Row, call: Call, paused: bool) -> Result<(), EscrowError> {
+    use Call::*;
+    use EscrowError as E;
+    use Row::*;
+    if matches!(row, Released | Refunded | Declined | Resolved) {
+        // Cerrado: nada funciona. `extend` revisa la pausa antes que el estado.
+        return if call == Extend && paused { Err(E::Paused) } else { Err(E::TradeNotLocked) };
+    }
+    if call == Extend && paused {
+        return Err(E::Paused);
+    }
+    match (row, call) {
+        (_, Release) | (_, Decline) => Ok(()),
+
+        (LockedBeforeT, Refund) => Err(E::TimeoutNotReached),
+        (LockedBeforeT, ReportPaid) => Err(E::TimeoutNotReached),
+        (LockedBeforeT, Extend) => Ok(()),
+        (LockedBeforeT, Resolve) => Err(E::NotDisputed),
+
+        (LockedBeforeG, Refund) => Err(E::ClaimWindowOpen),
+        (LockedBeforeG, ReportPaid) => Ok(()),
+        (LockedBeforeG, Extend) => Err(E::TimeoutReached),
+        (LockedBeforeG, Resolve) => Err(E::NotDisputed),
+
+        (LockedFromG, Refund) => Ok(()),
+        (LockedFromG, ReportPaid) => Err(E::ClaimWindowClosed),
+        (LockedFromG, Extend) => Err(E::TimeoutReached),
+        (LockedFromG, Resolve) => Err(E::NotDisputed),
+
+        (DisputedBeforeD, Refund) => Err(E::DisputeOpen),
+        (DisputedFromD, Refund) => Ok(()),
+        (DisputedBeforeD, ReportPaid) | (DisputedFromD, ReportPaid) => Err(E::TradeNotLocked),
+        (DisputedBeforeD, Extend) | (DisputedFromD, Extend) => Err(E::TradeNotLocked),
+        (DisputedBeforeD, Resolve) | (DisputedFromD, Resolve) => Ok(()),
+
+        _ => unreachable!("{:?} {:?}", row, call),
+    }
+}
+
+/// Estado del trade despues de una llamada que paso.
+fn status_after(call: Call, before: TradeStatus) -> TradeStatus {
+    match call {
+        Call::Release => TradeStatus::Released,
+        Call::Decline => TradeStatus::Declined,
+        Call::Refund => TradeStatus::Refunded,
+        Call::ReportPaid => TradeStatus::Disputed,
+        Call::Extend => before,
+        Call::Resolve => TradeStatus::Resolved,
+    }
+}
+
+struct Cell {
+    env: Env,
+    escrow: EscrowFactoryClient<'static>,
+    token: token::Client<'static>,
+    id: BytesN<32>,
+    other: BytesN<32>,
+    secret: Bytes,
+}
+
+/// Arma el trade en el estado y el momento de la fila. Hay otro trade abierto al
+/// lado (`other`), para que el saldo no cuadre por casualidad.
+fn cell(row: Row) -> Cell {
+    let (env, contract_id, _, seller, buyer, _, token_id) = setup_env();
+    let escrow = EscrowFactoryClient::new(&env, &contract_id);
+    let token = token::Client::new(&env, &token_id);
+    escrow.set_arbiter(&Address::generate(&env));
+    let (secret, hash) = tagged_hash(&env, b"celda");
+    let id = escrow.lock(&seller, &buyer, &1_000i128, &8i128, &hash, &1u32);
+    escrow.accept(&id);
+    let (_, hash2) = tagged_hash(&env, b"al-lado");
+    let other = escrow.lock(&seller, &buyer, &500i128, &4i128, &hash2, &60u32);
+    let t = escrow.get_trade(&id).timeout_ledger;
+    match row {
+        Row::LockedBeforeT => {}
+        Row::LockedBeforeG => go_to(&env, t),
+        Row::LockedFromG => go_to(&env, t + MARGIN),
+        Row::DisputedBeforeD => {
+            go_to(&env, t);
+            escrow.report_paid(&id);
+            go_to(&env, t + 1);
+        }
+        Row::DisputedFromD => {
+            go_to(&env, t);
+            let d = escrow.report_paid(&id);
+            go_to(&env, d);
+        }
+        Row::Released => escrow.release(&id, &secret),
+        Row::Refunded => {
+            go_to(&env, t + MARGIN);
+            escrow.refund(&id);
+        }
+        Row::Declined => escrow.decline(&id),
+        Row::Resolved => {
+            go_to(&env, t);
+            escrow.report_paid(&id);
+            escrow.resolve(&id, &true);
+        }
+    }
+    Cell { env, escrow, token, id, other, secret }
+}
+
+fn run_call(c: &Cell, call: Call) -> Result<(), EscrowError> {
+    fn flat<T, C>(r: Result<Result<T, C>, Result<EscrowError, soroban_sdk::InvokeError>>) -> Result<(), EscrowError> {
+        match r {
+            Ok(Ok(_)) => Ok(()),
+            Err(Ok(e)) => Err(e),
+            _ => panic!("la llamada abortó en vez de devolver un error del contrato"),
+        }
+    }
+    let t = c.escrow.get_trade(&c.id).timeout_ledger;
+    match call {
+        Call::Release => flat(c.escrow.try_release(&c.id, &c.secret)),
+        Call::Decline => flat(c.escrow.try_decline(&c.id)),
+        Call::Refund => flat(c.escrow.try_refund(&c.id)),
+        Call::ReportPaid => flat(c.escrow.try_report_paid(&c.id)),
+        Call::Extend => flat(c.escrow.try_extend(&c.id, &(t + 12))),
+        Call::Resolve => flat(c.escrow.try_resolve(&c.id, &true)),
+    }
+}
+
+fn check_balance(c: &Cell) {
+    let mut held = c.escrow.accrued_fees();
+    for id in [&c.id, &c.other] {
+        let trade = c.escrow.get_trade(id);
+        if matches!(trade.status, TradeStatus::Locked | TradeStatus::Disputed) {
+            held += trade.amount + trade.platform_fee;
+        }
+    }
+    assert_eq!(c.token.balance(&c.escrow.address), held);
+}
+
+#[test]
+fn test_state_table() {
+    let mut cells = 0;
+    for paused in [false, true] {
+        for row in ROWS {
+            for call in CALLS {
+                let c = cell(row);
+                if paused {
+                    c.escrow.pause();
+                }
+                let before = c.escrow.get_trade(&c.id);
+                let want = expected(row, call, paused);
+                let got = run_call(&c, call);
+                assert_eq!(got, want, "fila {:?}, llamada {:?}, pausa {}", row, call, paused);
+
+                let after = c.escrow.get_trade(&c.id);
+                if got.is_ok() {
+                    assert_eq!(after.status, status_after(call, before.status.clone()), "{:?} {:?}", row, call);
+                    if call == Call::Extend {
+                        assert_eq!(after.timeout_ledger, before.timeout_ledger + 12);
+                    }
+                } else {
+                    assert_eq!(after, before, "una llamada fallida cambio el trade: {:?} {:?}", row, call);
+                }
+                check_balance(&c);
+                // El trade de al lado nunca se toca.
+                assert_eq!(c.escrow.get_trade(&c.other).status, TradeStatus::Locked);
+                cells += 1;
+            }
+        }
+    }
+    assert_eq!(cells, 9 * 6 * 2);
 }

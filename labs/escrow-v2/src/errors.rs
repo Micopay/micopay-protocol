@@ -33,4 +33,18 @@ pub enum EscrowError {
     InvalidExtension = 19,
     /// labs (E8): el nuevo vencimiento pasa el tope de vida que se guardo al bloquear.
     ExtensionAboveCap = 20,
+    /// labs (X1): trade grande y ningun participante tiene el tier minimo vigente.
+    TierRequired = 21,
+    /// labs (E3): el trade ya vencio, pero sigue el margen del comprador (antes de G).
+    ClaimWindowOpen = 22,
+    /// labs (E4): "ya pague" solo entre el vencimiento T y G; ya paso G.
+    ClaimWindowClosed = 23,
+    /// labs (E4): hay una disputa abierta y su plazo D todavia no llega.
+    DisputeOpen = 24,
+    /// labs (E5): el arbitro vigente es el vendedor o el comprador de este trade.
+    ArbiterIsParty = 25,
+    /// labs (E5): el trade se bloqueo sin arbitro; nadie puede resolverlo.
+    NoArbiter = 26,
+    /// labs (E5): solo se resuelve un trade en disputa.
+    NotDisputed = 27,
 }

@@ -40,7 +40,7 @@ Arma la imagen `micopay-zk-toolchain` (nargo 1.0.0-beta.9 + bb 0.87.0, las versi
 | | Resultado |
 |---|---|
 | Circuito | 9/9 tests |
-| Contrato | 16/16 tests (+1 ignorado: `sondeo_maleabilidad`); 13 de #533 y 3 de R2 |
+| Contrato | 21/21 tests (+1 ignorado: `sondeo_maleabilidad`); 13 de #533, 3 de R2, 2 de R3 y 3 de R4 |
 | Prueba | 14,592 bytes |
 
 Lo que se intentó y falla: presumir un tier más alto, pedir un umbral a la medida, inventar números, usar la prueba de otra cuenta, reusarla en el mismo trade o en otro, usarla tras una raíz nueva, alterar bits de la prueba, publicar raíz sin el admin.
@@ -53,6 +53,13 @@ Lo que se intentó y falla: presumir un tier más alto, pedir un umbral a la med
 - Simulados y rechazados: Oro y Bronce con la prueba de Plata (`#5`), tier 4 o 30 (`#6`), reuso (`#4`), otra cuenta (`#5`).
 - **Costo:** 95.3 M de 400 M instrucciones por tx (~24 %; el límite es igual en mainnet), ~0.05 XLM.
 
+**Versión de labs (R2–R4)**, desplegada el 2026-11-27 desde `main` (f4347c9): [`CDQO4V75GDUYM6BPX666LGHKDQA7QBV5CFBHINQNABL7OJCAKPCMINCS`](https://stellar.expert/explorer/testnet/contract/CDQO4V75GDUYM6BPX666LGHKDQA7QBV5CFBHINQNABL7OJCAKPCMINCS). Es otro contrato: el de arriba es el de #533.
+- Despliegue: [`8e4e736a…`](https://stellar.expert/explorer/testnet/tx/8e4e736ad8336a5129df79ed5e5262b585165e83e49c7535bf80113570cbe5fb).
+- `publish_root`, época 1 (R2): [`a0e90131…`](https://stellar.expert/explorer/testnet/tx/a0e901315c6476fa8784bb6a866a7d04a4f15e45a25b1d73ebf58808ea5a91c4).
+- `prove_tier` de Lupe, Plata, con la prueba de `contract/fixtures` para la época 1 (R3): [`dc2c22ed…`](https://stellar.expert/explorer/testnet/tx/dc2c22edf591e8a92739085c52f34400b4f76de877ff75e4b49eaede4f49b4f2).
+- `get_tier(Lupe)` = Plata en la época 1, y `None` para una cuenta sin prueba (R4).
+- El escrow de labs lo consultó en un `lock` de 1000 XLM (X1, ver `labs/escrow-v2`).
+
 ## En el teléfono
 
 [`circuit/bench`](circuit/bench/README.md) genera la prueba en el navegador con `noir_js` + `bb.js` (el mismo motor que el WebView de Capacitor).
@@ -63,7 +70,7 @@ Lo que se intentó y falla: presumir un tier más alto, pedir un umbral a la med
 | PC | 1 | 2.6 s | 4.9 s |
 | OPPO Reno6 Lite (Snapdragon 680) | 1 | **15.5 s** | 38 s |
 
-Con un solo hilo es el peor caso; con hilos no está medido. 15–30 s en medio de un trade es demasiado, por eso la propuesta es que el contexto sea la **época de la raíz** y no el trade: la app del agente genera la prueba en segundo plano cuando se publica una raíz nueva, y en el trade solo se consulta el `TierProven` ya registrado. **Este contrato todavía usa `context = trade`; el cambio a época es chico y está pendiente.**
+Con un solo hilo es el peor caso; con hilos no está medido. 15–30 s en medio de un trade es demasiado, por eso la propuesta es que el contexto sea la **época de la raíz** y no el trade: la app del agente genera la prueba en segundo plano cuando se publica una raíz nueva, y en el trade solo se consulta el `TierProven` ya registrado. **Hecho en R3:** el contexto ya es la época de la raíz.
 
 ## Lo que ZK no resuelve
 
@@ -85,12 +92,13 @@ Con un solo hilo es el peor caso; con hilos no está medido. 15–30 s en medio 
 | ID | Cambio |
 |---|---|
 | R2 | **Raíz por época.** Cada `publish_root` guarda la raíz con su fecha y su ledger en `root_at(epoca)`. Las épocas van en orden (1, 2, 3…) y una ya publicada nunca se reescribe. `publish_root` devuelve `Result` (`EpochOverflow` si se acabaran los números). Además, `publish_root` y `prove_tier` extienden el TTL de la instancia |
+| R3 | **Prueba por época y tier guardado.** `prove_tier(agent, tier, nullifier, proof)` ya no recibe un contexto: el contrato usa la época vigente (`context_for(epoca)`, el número como campo). Una prueba vale para una época y se rehace cuando se publica otra raíz, aunque sea igual. El tier probado queda guardado como `Tier(agent) → (tier, epoca)` y se lee con `tier_record`. La prueba de `contract/fixtures` se regeneró para la época 1; la VK no cambió |
+| R4 | **Consulta de tier.** `get_tier(agent)` da `(tier, epoca)` solo si la prueba es de la época vigente. Sin prueba, sin raíz publicada o con una prueba de una época vieja (vencida), da `None`. `tier_record` sigue mostrando el último registro aunque esté vencido |
 
 ## Pendiente
 
 En labs (plan `PLAN_LABS_ESCROW_V2_Y_TIERS`):
-- **R3:** contexto por época en vez de por trade, y guardar el tier del agente con su época.
-- **R4:** `get_tier(agent)` para leerlo.
+- Nada. `escrow-v2` ya consulta `get_tier` para los trades grandes (X1).
 
 Fuera de labs:
 - Backend: job que arma el árbol y publica la raíz; endpoint con la ruta Merkle del agente.
