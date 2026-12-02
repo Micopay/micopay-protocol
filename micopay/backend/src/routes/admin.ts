@@ -4,6 +4,7 @@ import { pauseUser, unpauseUser } from '../services/abuse.service.js';
 import { getKycAuditTrail, type GateDecision } from '../services/kyc-gate.service.js';
 import { generateMonthlyFiling } from '../services/compliance.service.js';
 import { listAdminDisputes, resolveAdminDispute } from '../services/admin.service.js';
+import { tradeReceipts } from '../services/niriumReceipt.service.js';
 import { AuthError, NotFoundError } from '../utils/errors.js';
 import db from '../db/schema.js';
 
@@ -145,6 +146,19 @@ export async function adminRoutes(app: FastifyInstance) {
 
     await pauseUser(id, reason || 'admin_suspend', null);
     return { ok: true, user_id: id, status: 'suspended' };
+  });
+
+  /**
+   * GET /admin/trades/:id/receipts
+   * Cada evento del trade con su recibo de Nirium (CID, hash, link de verificacion y
+   * el registro que se firmo, con la foto del acuerdo en pesos) y si la cadena esta
+   * entera. Para disputas.
+   */
+  app.get('/admin/trades/:id/receipts', async (request) => {
+    const { id } = request.params as { id: string };
+    const trade = await db.getOne<{ id: string }>('SELECT id FROM trades WHERE id = $1', [id]);
+    if (!trade) throw new NotFoundError('TRADE_NOT_FOUND', 'Operacion no encontrada', `Trade ${id}`);
+    return { trade_id: trade.id, ...(await tradeReceipts(trade.id)) };
   });
 
   /**
