@@ -1,32 +1,45 @@
 /**
- * Recibos de trade anclados con Nirium (opcional, apagado por defecto).
+ * Recibos anclados con Nirium para todo el flujo de MicoPay.
  *
  * POR QUE
  * -------
  * El acuerdo real de un trade es en pesos: dos personas quedan por "quinientos
  * pesos", no por "159.9 XLM" (ver assetRate.service.ts). La cadena solo ve el
- * activo bloqueado; la tasa, su fuente y quien confirmo cada paso viven en la
- * base de MicoPay. Si hay una disputa, la unica prueba es una tabla que el
- * propio MicoPay puede editar.
+ * activo bloqueado. Todo lo demas vive en la base de MicoPay: la tasa y su
+ * fuente, quien confirmo la entrega del efectivo, los reclamos, las disputas y
+ * como se resolvieron, las decisiones del filtro de KYC y de antiabuso. Si hay
+ * una disputa, la unica prueba es una tabla que el propio MicoPay puede editar.
  *
- * Este servicio arma un registro del trade, calcula su sha-256 sobre JSON
- * canonico, lo firma con UNA LLAVE DE MICOPAY (no de Nirium, no del usuario) y
- * ancla solo el hash en Nirium Audit Trail. Despues cualquiera (un comercio, un
- * usuario, un auditor) puede comprobar que el registro que MicoPay guarda es el
- * mismo que se firmo ese dia: si alguien cambia un campo, el hash ya no coincide.
+ * QUE HACE
+ * --------
+ * Cada evento de las dos bitacoras se vuelve un recibo:
+ *   - `audit_log` (cada transicion o accion de un trade) -> `trade.event`, con una
+ *     foto del acuerdo en ese momento (pesos, tasa, comisiones, stroops, txs);
+ *   - `platform_risk_events` (KYC, antiabuso, admin, disputas) -> `platform.event`.
+ * Cada recibo lleva el sha-256 del recibo anterior de su cadena (por trade, o la
+ * cadena global de plataforma): si alguien borra, cambia o reordena un evento, la
+ * cadena se rompe y se nota.
+ *
+ * El registro se arma, se calcula su sha-256 sobre JSON canonico, se firma con
+ * UNA LLAVE DE MICOPAY (no de Nirium, no del usuario) y se ancla SOLO EL HASH en
+ * Nirium Audit Trail. El CID, el hash y el registro exacto se guardan en la tabla
+ * `nirium_receipts` (de solo agregar, como las bitacoras): `audit_log` y
+ * `platform_risk_events` no se modifican.
  *
  * QUE SALE DE MICOPAY
  * -------------------
- * Solo el hash (64 hex), la llave publica que firmo, la firma, un tag y, si se
- * pasa, el hash de la tx. El registro completo NO sale: se queda en MicoPay.
- * Por eso no viaja ningun dato personal, y por eso el registro debe guardarse
- * tal cual (o poder reconstruirse) para verificar despues.
+ * El hash (64 hex), la llave publica que firmo, la firma, un tag sin datos de
+ * personas y, en eventos de trade con tx, el hash de la tx. El registro NO sale,
+ * y con el ningun dato personal.
  *
  * QUE NO HACE
  * -----------
- * No toca el escrow, no firma ni libera fondos, no tiene llaves de usuarios y
- * nunca lanza: si Nirium no responde, el trade sigue igual y se devuelve
- * `{ ok: false, reason }` para que quien llame lo registre.
+ * No toca el escrow, no firma ni libera fondos, no usa llaves de usuarios, no
+ * frena ningun flujo (corre despues, en segundo plano, en orden por cadena) y
+ * nunca lanza. Lo que no se pudo anclar (Nirium caido, limite de peticiones) lo
+ * ancla en orden `npm run nirium:receipts-backfill`.
+ * Se enciende cuando existe NIRIUM_RECEIPT_SECRET; NIRIUM_RECEIPTS_ENABLED=false
+ * lo apaga aunque la llave exista.
  *
  * Firma: ed25519 sobre el texto exacto `nirium-audit-v1:<sha256>` (el formato que
  * verifica POST /api/audit/log de Nirium).
@@ -36,89 +49,27 @@ import { createHash } from 'crypto';
 import { Keypair } from '@stellar/stellar-sdk';
 
 export const STATEMENT_PREFIX = 'nirium-audit-v1:';
-export const RECORD_VERSION = 'micopay-trade-receipt-v1';
+export const RECORD_VERSION = 'micopay-receipt-v1';
 /** Nodo de testnet por defecto: nada va a mainnet sin configurarlo a proposito. */
 export const DEFAULT_NODE_URL = 'https://nirium-agent.fly.dev';
 
 export type ReceiptRecord = Record<string, unknown>;
+export type Network = 'testnet' | 'mainnet';
 
-export interface LockReceiptInput {
-  tradeId: string;
-  /** El acuerdo en pesos, tal como lo guarda `trades.amount_mxn`. */
-  amountMxn: number | string;
-  assetCode: string;
-  /** Tasa congelada al crear el trade (`trades.rate_mxn`), como texto para no perder decimales. */
-  rateMxn: string;
-  rateSource?: string | null;
-  rateLockedAt?: string | null;
-  /** Lo que el escrow bloqueo, en stroops (`trades.amount_stroops`). */
-  amountStroops: string;
-  platformFeeMxn?: number | string | null;
-  lockTxHash?: string | null;
-  network: 'testnet' | 'mainnet';
-}
+// ── Registro, hash y firma ────────────────────────────────────────────────
 
-export interface AuditEventLike {
-  from_state: string;
-  to_state: string;
-  actor: string;
-  occurred_at: string;
-}
+const str = (v: unknown): string | null => (v === undefined || v === null ? null : String(v));
+/** Fechas de PostgreSQL llegan como Date: siempre ISO, para que el hash sea reproducible. */
+export const iso = (v: unknown): string | null => {
+  if (v === undefined || v === null || v === '') return null;
+  const d = v instanceof Date ? v : new Date(String(v));
+  return Number.isNaN(d.getTime()) ? String(v) : d.toISOString();
+};
 
-export interface CloseReceiptInput {
-  tradeId: string;
-  finalState: 'completed' | 'refunded' | 'cancelled';
-  lockTxHash?: string | null;
-  releaseTxHash?: string | null;
-  /** Las filas de `audit_log` del trade (getTradeAuditTrail). `metadata` se omite a proposito. */
-  events: AuditEventLike[];
-  network: 'testnet' | 'mainnet';
-}
-
-/** Registro al bloquear: el acuerdo en pesos junto a lo que vio la cadena. */
-export function buildLockRecord(t: LockReceiptInput): ReceiptRecord {
-  return {
-    v: RECORD_VERSION,
-    kind: 'trade.lock',
-    network: t.network,
-    trade_id: t.tradeId,
-    agreement: {
-      amount_mxn: String(t.amountMxn),
-      platform_fee_mxn: t.platformFeeMxn === undefined || t.platformFeeMxn === null ? null : String(t.platformFeeMxn),
-    },
-    rate: {
-      asset: t.assetCode,
-      rate_mxn: t.rateMxn,
-      source: t.rateSource ?? null,
-      locked_at: t.rateLockedAt ?? null,
-    },
-    escrow: {
-      amount_stroops: t.amountStroops,
-      lock_tx: t.lockTxHash ?? null,
-    },
-  };
-}
-
-/**
- * Registro al cerrar: la secuencia de estados del trade. `metadata` del audit_log
- * no entra, porque puede traer datos que no hace falta comprometer en un hash.
- */
-export function buildCloseRecord(t: CloseReceiptInput): ReceiptRecord {
-  return {
-    v: RECORD_VERSION,
-    kind: 'trade.close',
-    network: t.network,
-    trade_id: t.tradeId,
-    final_state: t.finalState,
-    lock_tx: t.lockTxHash ?? null,
-    release_tx: t.releaseTxHash ?? null,
-    events: t.events.map((e) => ({ from: e.from_state, to: e.to_state, actor: e.actor, at: e.occurred_at })),
-  };
-}
-
-/** JSON con llaves ordenadas: el mismo registro da siempre el mismo hash. */
+/** JSON con llaves ordenadas: el mismo registro da siempre el mismo hash. Las fechas van en ISO. */
 export function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (value instanceof Date) return JSON.stringify(value.toISOString());
+  if (value === null || typeof value !== 'object') return JSON.stringify(value === undefined ? null : value);
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
   const obj = value as Record<string, unknown>;
   const keys = Object.keys(obj).filter((k) => obj[k] !== undefined).sort();
@@ -136,20 +87,114 @@ export function signStatement(contentSha: string, secret: string) {
   return { key: kp.publicKey(), signature, statement };
 }
 
+/** Encendido si existe la llave de recibos; `NIRIUM_RECEIPTS_ENABLED=false` lo apaga. */
 export function receiptsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.NIRIUM_RECEIPTS_ENABLED === 'true' && typeof env.NIRIUM_RECEIPT_SECRET === 'string' && env.NIRIUM_RECEIPT_SECRET.length > 0;
+  if (env.NIRIUM_RECEIPTS_ENABLED === 'false') return false;
+  return typeof env.NIRIUM_RECEIPT_SECRET === 'string' && env.NIRIUM_RECEIPT_SECRET.length > 0;
 }
+
+/** Lo que el trade dice en este momento: el acuerdo en pesos y lo que vio la cadena. */
+export interface TradeSnapshotRow {
+  id: string;
+  status?: string | null;
+  amount_mxn?: unknown;
+  platform_fee_mxn?: unknown;
+  provider_fee_mxn?: unknown;
+  payout_mxn?: unknown;
+  asset_code?: string | null;
+  rate_mxn?: unknown;
+  rate_source?: string | null;
+  rate_locked_at?: unknown;
+  amount_stroops?: unknown;
+  lock_tx_hash?: string | null;
+  release_tx_hash?: string | null;
+}
+
+export function tradeSnapshot(t: TradeSnapshotRow): ReceiptRecord {
+  return {
+    status: str(t.status),
+    agreement: {
+      amount_mxn: str(t.amount_mxn),
+      platform_fee_mxn: str(t.platform_fee_mxn),
+      provider_fee_mxn: str(t.provider_fee_mxn),
+      payout_mxn: str(t.payout_mxn),
+    },
+    rate: { asset: str(t.asset_code), rate_mxn: str(t.rate_mxn), source: str(t.rate_source), locked_at: iso(t.rate_locked_at) },
+    escrow: { amount_stroops: str(t.amount_stroops), lock_tx: str(t.lock_tx_hash), release_tx: str(t.release_tx_hash) },
+  };
+}
+
+export interface TradeEventRow {
+  id: string;
+  trade_id: string;
+  from_state: string;
+  to_state: string;
+  actor: string;
+  metadata?: unknown;
+  occurred_at: unknown;
+}
+
+/** Recibo de un evento de `audit_log`, encadenado al anterior del mismo trade. */
+export function buildTradeEventRecord(p: { network: Network; event: TradeEventRow; trade: TradeSnapshotRow; prevSha256: string | null }): ReceiptRecord {
+  const e = p.event;
+  return {
+    v: RECORD_VERSION,
+    kind: 'trade.event',
+    network: p.network,
+    trade_id: e.trade_id,
+    event: {
+      id: e.id,
+      from: e.from_state,
+      to: e.to_state,
+      actor: e.actor,
+      at: iso(e.occurred_at),
+      metadata: typeof e.metadata === 'string' ? JSON.parse(e.metadata) : e.metadata ?? {},
+    },
+    trade: tradeSnapshot(p.trade),
+    prev: p.prevSha256,
+  };
+}
+
+export interface PlatformEventRow {
+  id: string;
+  action: string;
+  actor_user_id?: string | null;
+  entity_type: string;
+  entity_id: string;
+  details?: unknown;
+  created_at: unknown;
+}
+
+/** Recibo de un evento de `platform_risk_events` (KYC, antiabuso, admin, disputas), en la cadena global. */
+export function buildPlatformEventRecord(p: { network: Network; event: PlatformEventRow; prevSha256: string | null }): ReceiptRecord {
+  const e = p.event;
+  return {
+    v: RECORD_VERSION,
+    kind: 'platform.event',
+    network: p.network,
+    event: {
+      id: e.id,
+      action: e.action,
+      actor_user_id: str(e.actor_user_id),
+      entity_type: e.entity_type,
+      entity_id: e.entity_id,
+      at: iso(e.created_at),
+      details: typeof e.details === 'string' ? JSON.parse(e.details) : e.details ?? {},
+    },
+    prev: p.prevSha256,
+  };
+}
+
+// ── Anclaje ───────────────────────────────────────────────────────────────
 
 export type AnchorResult =
   | { ok: true; cid: string; gatewayUrl: string | null; contentSha256: string; key: string }
   | { ok: false; reason: string; contentSha256: string };
 
 export interface AnchorOptions {
-  /** Si no se pasa, se leen NIRIUM_RECEIPTS_ENABLED / NIRIUM_RECEIPT_SECRET / NIRIUM_NODE_URL. */
   env?: NodeJS.ProcessEnv;
-  /** Etiqueta corta (max 64): p. ej. `micopay:lock:<trade_id>`. */
+  /** Etiqueta corta (max 64), sin datos de personas: p. ej. `micopay:trade:<trade_id>`. */
   tag?: string;
-  /** Hash de la tx relacionada (lock o release), si existe. */
   txHash?: string | null;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
@@ -194,3 +239,235 @@ export async function anchorReceipt(record: ReceiptRecord, opts: AnchorOptions =
 
 /** Link para que cualquiera compruebe el recibo en el navegador. */
 export const verifyUrl = (cid: string) => `https://nirium.xyz/verify?cid=${cid}`;
+
+// ── Almacen (la base real o, en tests, uno falso) ─────────────────────────
+
+type Anchored = { nirium_cid?: string | null; nirium_sha256?: string | null };
+
+export interface ReceiptStore {
+  network(): Promise<Network>;
+  getTradeEvent(eventId: string): Promise<(TradeEventRow & Anchored) | null>;
+  /**
+   * El hash del ultimo recibo anclado de ese trade. La cadena sigue el orden en que
+   * se anclan (el orden de insercion: la cola por trade es secuencial), no el orden
+   * de `occurred_at`, porque NOW() repite la hora dentro de una misma transaccion.
+   */
+  getLastTradeSha(tradeId: string): Promise<string | null>;
+  getTrade(tradeId: string): Promise<TradeSnapshotRow | null>;
+  saveTradeEvent(eventId: string, cid: string, sha256: string, record: ReceiptRecord): Promise<void>;
+  getPlatformEvent(eventId: string): Promise<(PlatformEventRow & Anchored) | null>;
+  /** El hash del ultimo recibo de plataforma anclado: la cadena global sigue el orden de anclaje. */
+  getLastPlatformSha(): Promise<string | null>;
+  savePlatformEvent(eventId: string, cid: string, sha256: string, record: ReceiptRecord): Promise<void>;
+  anchor?: (record: ReceiptRecord, opts: AnchorOptions) => Promise<AnchorResult>;
+  log?: (msg: string, data: Record<string, unknown>) => void;
+}
+
+export type ReceiptSource = 'audit_log' | 'platform_risk_events';
+const receiptId = (source: ReceiptSource, eventId: string) => `${source}:${eventId}`;
+const ms = (v: unknown) => new Date(v instanceof Date ? v : String(v)).getTime();
+
+/** Eventos de un trade en orden (occurred_at, id). Se ordena aqui para no depender del motor. */
+export function sortTradeEvents<T extends { id: string; occurred_at: unknown }>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => ms(a.occurred_at) - ms(b.occurred_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/** El almacen real. La base se importa aqui y no arriba: `db/schema` conecta al importarse. */
+export async function dbStore(): Promise<ReceiptStore> {
+  const { default: db } = await import('../db/schema.js');
+  const { config } = await import('../config.js');
+  const receiptOf = async (source: ReceiptSource, eventId: string) =>
+    db.getOne<{ cid: string; sha256: string }>('SELECT cid, sha256 FROM nirium_receipts WHERE id = $1', [receiptId(source, eventId)]);
+  const withReceipt = async <T extends { id: string }>(source: ReceiptSource, row: T | null) => {
+    if (!row) return null;
+    const r = await receiptOf(source, row.id);
+    return { ...row, nirium_cid: r?.cid ?? null, nirium_sha256: r?.sha256 ?? null };
+  };
+  const save = (source: ReceiptSource) => async (eventId: string, cid: string, sha: string, record: ReceiptRecord) => {
+    await db.insertUnique(
+      `INSERT INTO nirium_receipts (id, source, event_id, trade_id, cid, sha256, record, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       RETURNING id`,
+      [receiptId(source, eventId), source, eventId, (record as { trade_id?: string }).trade_id ?? null, cid, sha, JSON.stringify(record), new Date().toISOString()],
+      'id',
+    );
+  };
+  /** La punta de una cadena: el recibo cuyo hash no es `prev` de ningun otro. */
+  const tail = (rows: { sha256: string; record: unknown }[]) => {
+    const referenced = new Set(rows.map((r) => (parseRecord(r.record) as { prev?: string | null } | null)?.prev).filter(Boolean));
+    return rows.find((r) => !referenced.has(r.sha256))?.sha256 ?? null;
+  };
+  return {
+    network: async () => (/^(public|mainnet)$/i.test(String(config.stellarNetwork)) ? 'mainnet' : 'testnet'),
+    getTradeEvent: async (id) => withReceipt('audit_log', await db.getOne<TradeEventRow>('SELECT * FROM audit_log WHERE id = $1', [id])),
+    getLastTradeSha: async (tradeId) => tail(await db.getMany<{ sha256: string; record: unknown }>(
+      `SELECT sha256, record FROM nirium_receipts WHERE trade_id = $1 AND source = 'audit_log'`, [tradeId])),
+    getTrade: (id) => db.getOne<TradeSnapshotRow>(
+      `SELECT id, status, amount_mxn, platform_fee_mxn, provider_fee_mxn, payout_mxn, asset_code, rate_mxn,
+              rate_source, rate_locked_at, amount_stroops, lock_tx_hash, release_tx_hash
+         FROM trades WHERE id = $1`, [id]),
+    saveTradeEvent: save('audit_log'),
+    getPlatformEvent: async (id) => withReceipt('platform_risk_events', await db.getOne<PlatformEventRow>('SELECT * FROM platform_risk_events WHERE id = $1', [id])),
+    getLastPlatformSha: async () => {
+      const r = await db.getOne<{ sha256: string }>(
+        `SELECT sha256 FROM nirium_receipts WHERE source = 'platform_risk_events' ORDER BY created_at DESC LIMIT 1`, []);
+      return r?.sha256 ?? null;
+    },
+    savePlatformEvent: save('platform_risk_events'),
+    log: (msg, data) => console.warn(msg, data),
+  };
+}
+
+export type ReceiptOutcome = AnchorResult | { ok: false; reason: 'skipped'; detail: string };
+const skip = (detail: string): ReceiptOutcome => ({ ok: false, reason: 'skipped', detail });
+
+/**
+ * Ancla el recibo de un evento de trade, encadenado al ultimo recibo de ese trade.
+ * Lo que falle lo vuelve a intentar el backfill. Nunca lanza.
+ */
+export async function recordTradeEventReceipt(eventId: string, store?: ReceiptStore, env: NodeJS.ProcessEnv = process.env): Promise<ReceiptOutcome> {
+  try {
+    if (!receiptsEnabled(env)) return skip('disabled');
+    const s = store ?? await dbStore();
+    const event = await s.getTradeEvent(eventId);
+    if (!event) return skip('event_not_found');
+    if (event.nirium_cid) return skip('already_anchored');
+    const trade = await s.getTrade(event.trade_id);
+    if (!trade) return skip('trade_not_found');
+
+    const record = buildTradeEventRecord({ network: await s.network(), event, trade, prevSha256: await s.getLastTradeSha(event.trade_id) });
+    const result = await (s.anchor ?? anchorReceipt)(record, {
+      env,
+      tag: `micopay:trade:${event.trade_id}`,
+      txHash: trade.release_tx_hash ?? trade.lock_tx_hash ?? null,
+    });
+    if (!result.ok) {
+      s.log?.('[nirium-receipt] trade event not anchored', { event_id: eventId, reason: result.reason });
+      return result;
+    }
+    await s.saveTradeEvent(eventId, result.cid, result.contentSha256, record);
+    return result;
+  } catch (err) {
+    return skip(`error: ${(err as Error).message}`);
+  }
+}
+
+/** Igual que el de trade, para `platform_risk_events` (cadena global). Nunca lanza. */
+export async function recordPlatformEventReceipt(eventId: string, store?: ReceiptStore, env: NodeJS.ProcessEnv = process.env): Promise<ReceiptOutcome> {
+  try {
+    if (!receiptsEnabled(env)) return skip('disabled');
+    const s = store ?? await dbStore();
+    const event = await s.getPlatformEvent(eventId);
+    if (!event) return skip('event_not_found');
+    if (event.nirium_cid) return skip('already_anchored');
+
+    const record = buildPlatformEventRecord({ network: await s.network(), event, prevSha256: await s.getLastPlatformSha() });
+    const result = await (s.anchor ?? anchorReceipt)(record, { env, tag: `micopay:platform:${event.action}` });
+    if (!result.ok) {
+      s.log?.('[nirium-receipt] platform event not anchored', { event_id: eventId, reason: result.reason });
+      return result;
+    }
+    await s.savePlatformEvent(eventId, result.cid, result.contentSha256, record);
+    return result;
+  } catch (err) {
+    return skip(`error: ${(err as Error).message}`);
+  }
+}
+
+// ── Disparo en segundo plano, en orden por cadena ─────────────────────────
+
+const queues = new Map<string, Promise<unknown>>();
+
+/** Corre `job` despues de lo que ya este en la cola `key`. Nunca rechaza. */
+function enqueue(key: string, job: () => Promise<unknown>): Promise<unknown> {
+  const next = (queues.get(key) ?? Promise.resolve())
+    .then(() => new Promise((r) => setImmediate(r)))
+    .then(job)
+    .catch(() => undefined);
+  queues.set(key, next);
+  void next.then(() => { if (queues.get(key) === next) queues.delete(key); });
+  return next;
+}
+
+/** Lo llama `insertTradeAuditEvent` despues de guardar el evento. Nunca frena ni rompe al que llama. */
+export function fireTradeEventReceipt(ev: { id: string; trade_id: string }, store?: ReceiptStore, env: NodeJS.ProcessEnv = process.env): Promise<unknown> | void {
+  try {
+    if (!receiptsEnabled(env) || !ev?.id) return;
+    return enqueue(`trade:${ev.trade_id}`, () => recordTradeEventReceipt(ev.id, store, env));
+  } catch {
+    /* nunca afecta al flujo */
+  }
+}
+
+/** Lo llama `logAuditEvent` despues de guardar el evento. Nunca frena ni rompe al que llama. */
+export function firePlatformEventReceipt(ev: { id: string }, store?: ReceiptStore, env: NodeJS.ProcessEnv = process.env): Promise<unknown> | void {
+  try {
+    if (!receiptsEnabled(env) || !ev?.id) return;
+    return enqueue('platform', () => recordPlatformEventReceipt(ev.id, store, env));
+  } catch {
+    /* nunca afecta al flujo */
+  }
+}
+
+// ── Para el panel de administracion ───────────────────────────────────────
+
+export function parseRecord(v: unknown): ReceiptRecord | null {
+  if (v === null || v === undefined) return null;
+  return (typeof v === 'string' ? JSON.parse(v) : v) as ReceiptRecord;
+}
+
+export function receiptView(row: { nirium_cid?: string | null; nirium_sha256?: string | null; nirium_record?: unknown }) {
+  if (!row.nirium_cid) return null;
+  return { cid: row.nirium_cid, sha256: row.nirium_sha256 ?? null, verify_url: verifyUrl(row.nirium_cid), record: parseRecord(row.nirium_record) };
+}
+
+/** Los eventos de un trade, en orden, cada uno con su recibo, y el estado de la cadena. */
+export async function tradeReceipts(tradeId: string) {
+  const { default: db } = await import('../db/schema.js');
+  const events = sortTradeEvents(await db.getMany<TradeEventRow>('SELECT * FROM audit_log WHERE trade_id = $1', [tradeId]));
+  const receipts = await db.getMany<{ event_id: string; cid: string; sha256: string; record: unknown }>(
+    `SELECT event_id, cid, sha256, record FROM nirium_receipts WHERE trade_id = $1 AND source = 'audit_log'`, [tradeId]);
+  const byEvent = new Map(receipts.map((r) => [String(r.event_id), r]));
+  const rows = events.map((e) => {
+    const r = byEvent.get(String(e.id));
+    return { id: e.id, nirium_cid: r?.cid ?? null, nirium_sha256: r?.sha256 ?? null, nirium_record: r?.record ?? null, event: e };
+  });
+  return {
+    events: rows.map((r) => ({ event_id: r.id, from: r.event.from_state, to: r.event.to_state, at: iso(r.event.occurred_at), receipt: receiptView(r) })),
+    chain: checkChain(rows),
+  };
+}
+
+/**
+ * Comprueba la cadena de recibos de un trade, siguiendo `prev` desde el primero:
+ *   - cada registro recalcula su propio hash (si alguien lo edito, no coincide);
+ *   - todos quedan en una sola cadena, sin ramas ni huecos (si alguien borro o metio uno, se rompe);
+ *   - cada evento de la bitacora tiene su recibo (`missing` cuenta los que faltan).
+ * `broken_at` es el id del primer recibo que no cuadra.
+ */
+export function checkChain(rows: { id: string; nirium_sha256?: string | null; nirium_record?: unknown }[]): { ok: boolean; broken_at: string | null; missing: number } {
+  const anchored = rows.filter((r) => r.nirium_sha256);
+  const missing = rows.length - anchored.length;
+  for (const r of anchored) {
+    const record = parseRecord(r.nirium_record);
+    if (!record || contentSha256(record) !== r.nirium_sha256) return { ok: false, broken_at: r.id, missing };
+  }
+  const byPrev = new Map<string | null, typeof anchored>();
+  for (const r of anchored) {
+    const prev = (parseRecord(r.nirium_record) as { prev?: string | null }).prev ?? null;
+    byPrev.set(prev, [...(byPrev.get(prev) ?? []), r]);
+  }
+  const reached = new Set<string>();
+  let cursor: string | null = null;
+  for (;;) {
+    const next = byPrev.get(cursor) ?? [];
+    if (next.length === 0) break;
+    if (next.length > 1) return { ok: false, broken_at: next[1].id, missing };
+    reached.add(next[0].id);
+    cursor = next[0].nirium_sha256 as string;
+  }
+  if (reached.size !== anchored.length) {
+    return { ok: false, broken_at: anchored.find((r) => !reached.has(r.id))?.id ?? null, missing };
+  }
+  return { ok: missing === 0, broken_at: null, missing };
+}
