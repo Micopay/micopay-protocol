@@ -457,4 +457,82 @@ export async function insertUnique<T = any>(
   return (rows[0] as T) ?? null;
 }
 
-export default { pool, query, getOne, getMany, execute, insertUnique, pingDb };
+/**
+ * A1 · Varias escrituras que se guardan juntas o no se guarda ninguna.
+ *
+ * EL HUECO
+ * Las escrituras de la consola (una nota, un caso, el historial) deben guardar
+ * el cambio y su evento de actividad a la vez. Con `execute` suelto, si el
+ * segundo INSERT falla, el primero ya quedó guardado. Y cada servicio que
+ * necesitaba atomicidad abría su propia transacción a mano (`account.service`,
+ * `trade.service`), cada uno con su propia forma de hacer ROLLBACK y liberar
+ * el cliente.
+ *
+ * LO QUE ESTO ES, Y LO QUE NO
+ * - Es: un BEGIN/COMMIT sobre UN cliente del pool. Todo lo que `fn` ejecute con
+ *   `tx` va en la misma transacción; si `fn` lanza, se hace ROLLBACK y el error
+ *   sale tal cual hacia quien llamó.
+ * - No es: protección para lo que `fn` haga con `db.execute` u otra conexión.
+ *   Eso corre fuera de la transacción. Dentro de `fn`, usa solo `tx`.
+ * - Sin PostgreSQL (store en memoria, solo desarrollo y tests): se copia el
+ *   store antes de `fn` y se restaura si `fn` lanza. No aísla escrituras
+ *   concurrentes; para eso está PostgreSQL.
+ */
+export interface TxClient {
+  query(text: string, params?: any[]): Promise<{ rows: any[] }>;
+  getOne<T = any>(text: string, params?: any[]): Promise<T | null>;
+  getMany<T = any>(text: string, params?: any[]): Promise<T[]>;
+  execute(text: string, params?: any[]): Promise<{ rows: any[] }>;
+}
+
+export async function withTransaction<T>(
+  fn: (tx: TxClient) => Promise<T>,
+): Promise<T> {
+  if (pgAvailable && pgPool) {
+    const client = await pgPool.connect();
+    const run = (text: string, params?: any[]) => client.query(text, params);
+    const tx: TxClient = {
+      query: run,
+      execute: run,
+      getOne: async (text, params) => (await run(text, params)).rows[0] ?? null,
+      getMany: async (text, params) => (await run(text, params)).rows,
+    };
+    // Si el ROLLBACK también falla, la conexión quedó en un estado que no
+    // conocemos: se descarta en vez de devolverla al pool.
+    let broken: Error | undefined;
+    try {
+      await client.query("BEGIN");
+      const result = await fn(tx);
+      await client.query("COMMIT");
+      return result;
+    } catch (err) {
+      await client.query("ROLLBACK").catch((rollbackErr: unknown) => {
+        broken =
+          rollbackErr instanceof Error ? rollbackErr : new Error(String(rollbackErr));
+      });
+      throw err;
+    } finally {
+      client.release(broken);
+    }
+  }
+
+  const snapshot = structuredClone(mem);
+  const run = async (text: string, params?: any[]) => ({
+    rows: memQuery(text, params ?? []),
+  });
+  const tx: TxClient = {
+    query: run,
+    execute: run,
+    getOne: async (text, params) => (memQuery(text, params ?? [])[0] ?? null),
+    getMany: async (text, params) => memQuery(text, params ?? []),
+  };
+  try {
+    return await fn(tx);
+  } catch (err) {
+    for (const key of Object.keys(mem)) delete mem[key];
+    Object.assign(mem, snapshot);
+    throw err;
+  }
+}
+
+export default { pool, query, getOne, getMany, execute, insertUnique, pingDb, withTransaction };
