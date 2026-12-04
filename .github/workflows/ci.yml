@@ -33,6 +33,8 @@ jobs:
       - run: npm ci
       - name: Build (tsc) — BLOQUEANTE
         run: npm run build
+      - name: Tests del inventario por red — BLOQUEANTE
+        run: npm run test:trades-network-inventory
 
   frontend:
     name: Frontend build + tests (micopay/frontend)
