@@ -37,16 +37,16 @@ async function runDisputeTests() {
 
   // 1. Seed test users
   const buyer = await db.getOne<{ id: string }>(
-    `INSERT INTO users (username, stellar_address, is_admin) VALUES ('dispute_buyer', 'GBUYERDISPUTETEST1234567890123456789012345678901234567890', false) RETURNING id`,
+    `INSERT INTO users (username, stellar_address, is_admin) VALUES ('dispute_buyer', 'GBUYERDISPUTETESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', false) RETURNING id`,
   );
   const seller = await db.getOne<{ id: string }>(
-    `INSERT INTO users (username, stellar_address, is_admin) VALUES ('dispute_seller', 'GSELLERDISPUTETEST1234567890123456789012345678901234567890', false) RETURNING id`,
+    `INSERT INTO users (username, stellar_address, is_admin) VALUES ('dispute_seller', 'GSELLERDISPUTETESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', false) RETURNING id`,
   );
   const thirdParty = await db.getOne<{ id: string }>(
-    `INSERT INTO users (username, stellar_address, is_admin) VALUES ('dispute_other', 'GOTHERDISPUTETEST1234567890123456789012345678901234567890', false) RETURNING id`,
+    `INSERT INTO users (username, stellar_address, is_admin) VALUES ('dispute_other', 'GOTHERDISPUTETESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', false) RETURNING id`,
   );
   const admin = await db.getOne<{ id: string }>(
-    `INSERT INTO users (username, stellar_address, is_admin) VALUES ('dispute_admin', 'GADMINDISPUTETEST1234567890123456789012345678901234567890', true) RETURNING id`,
+    `INSERT INTO users (username, stellar_address, is_admin) VALUES ('dispute_admin', 'GADMINDISPUTETESTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', true) RETURNING id`,
   );
 
   ok(buyer && seller && thirdParty && admin, 'Users created');
