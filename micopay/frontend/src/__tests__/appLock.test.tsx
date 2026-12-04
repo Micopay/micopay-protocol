@@ -119,6 +119,10 @@ vi.mock('../services/api', async (importOriginal) => {
 // Las pantallas reales piden muchos datos; aqui basta con saber cual se ve.
 vi.mock('../pages/Home', () => ({ default: () => <div>Saldo de ana: $1,234</div> }));
 vi.mock('../pages/History', () => ({ default: () => <div>Pantalla de historial</div> }));
+// Boveda importa stellar-wallets-kit, que arrastra @stellar/freighter-api (CommonJS)
+// y no carga en vitest: sin este mock, montar App falla antes de llegar al bloqueo.
+// Es la misma causa por la que KYCRoute.test.tsx falla en main.
+vi.mock('../pages/Boveda', () => ({ default: () => null }));
 
 beforeEach(() => {
   vi.clearAllMocks();
