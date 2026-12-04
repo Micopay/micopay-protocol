@@ -1,0 +1,99 @@
+/**
+ * B7 (micopay-admin#17): puntos del mapa de agentes.
+ */
+import { deepStrictEqual, ok, strictEqual } from 'assert';
+import { AGENT_MAP_SQL, listAgentMap, roundCoord, type AgentMapRow } from '../services/agentMap.service.js';
+
+const ISSUER = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
+const USDC = { code: 'USDC', issuer: ISSUER };
+
+const row = (over: Partial<AgentMapRow>): AgentMapRow => ({
+  user_id: 'u1', username: 'ana', stellar_address: 'GANA', provider_status: 'active',
+  merchant_available: true, is_suspended: false, is_banned: false, deleted_at: null,
+  area_label: 'Roma Norte', latitude: '19.4194567', longitude: '-99.1623449', ...over,
+});
+
+const funded = {
+  balances: [
+    { asset_type: 'native', balance: '20', selling_liabilities: '0' },
+    { asset_type: 'credit_alphanum4', asset_code: 'USDC', asset_issuer: ISSUER, balance: '50', is_authorized: true },
+  ] as any,
+  subentry_count: 1,
+};
+
+function testRoundCoord() {
+  strictEqual(roundCoord('19.4194567'), 19.419);
+  strictEqual(roundCoord(-99.1625), -99.162);
+  strictEqual(roundCoord(null), null);
+  strictEqual(roundCoord(''), null);
+  strictEqual(roundCoord('x'), null);
+  console.log('  ✓ redondeo a 3 decimales');
+}
+
+function testSqlReadsConfigDirectly() {
+  ok(/LEFT JOIN merchant_configs/.test(AGENT_MAP_SQL), 'Agents without a config row still appear');
+  ok(/provider_status <> 'not_enrolled'/.test(AGENT_MAP_SQL));
+  ok(!/\b(INSERT|UPDATE|DELETE)\b/i.test(AGENT_MAP_SQL), 'Read only');
+  console.log('  ✓ consulta de solo lectura, sin crear filas');
+}
+
+async function testPoints() {
+  const rows = [
+    row({}),
+    row({ user_id: 'u2', username: 'beto', latitude: null, longitude: null, area_label: null, merchant_available: false }),
+    row({ user_id: 'u3', username: 'caro', is_banned: true }),
+    row({ user_id: 'u4', username: 'dani', stellar_address: 'GDOWN' }),
+    row({ user_id: 'u5', username: 'eli', latitude: '19.4', longitude: null }),
+  ];
+  const seen: string[] = [];
+  const points = await listAgentMap({
+    network: 'testnet', asset: USDC, concurrency: 2,
+    query: async (sql) => { strictEqual(sql, AGENT_MAP_SQL); return rows; },
+    readHorizon: async (network, address) => {
+      strictEqual(network, 'testnet', 'Never crosses networks');
+      seen.push(address);
+      return address === 'GDOWN' ? 'error' : funded;
+    },
+    now: () => new Date('2026-12-04T12:00:00Z'),
+  });
+
+  strictEqual(points.length, 5);
+  deepStrictEqual(points.map((p) => p.username), ['ana', 'beto', 'caro', 'dani', 'eli'], 'Order kept');
+  deepStrictEqual(points[0], {
+    userId: 'u1', username: 'ana', displayName: null, areaLabel: 'Roma Norte', available: true,
+    account: { deleted: false, suspended: false, banned: false },
+    verdict: 'ready', headline: 'Puede operar', lat: 19.419, lng: -99.162,
+  });
+  strictEqual(points[1].lat, null, 'No location → null');
+  strictEqual(points[1].available, false);
+  strictEqual(points[2].verdict, 'blocked');
+  strictEqual(points[2].headline, 'Cuenta bloqueada');
+  strictEqual(points[3].verdict, 'unverifiable', 'Horizon down → unverifiable');
+  strictEqual(points[4].lat, null, 'Half a location is no location');
+  strictEqual(points[4].lng, null);
+  strictEqual(seen.length, 5);
+  console.log('  ✓ puntos con veredicto, disponibilidad y ubicación');
+}
+
+async function testNoAddress() {
+  const [p] = await listAgentMap({
+    network: 'public', asset: { code: 'XLM', issuer: null },
+    query: async () => [row({ stellar_address: null })],
+    readHorizon: async () => { throw new Error('should not read'); },
+  });
+  strictEqual(p.verdict, 'blocked', 'No wallet → cannot operate');
+  console.log('  ✓ agente sin wallet');
+}
+
+async function main() {
+  testRoundCoord();
+  testSqlReadsConfigDirectly();
+  await testPoints();
+  await testNoAddress();
+  console.log('\nAll agent map tests passed.');
+}
+
+main().catch((err) => {
+  console.error('❌', err);
+  process.exit(1);
+});

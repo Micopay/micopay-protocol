@@ -35,6 +35,8 @@ jobs:
         run: npm run build
       - name: Tests de preparación de agentes — BLOQUEANTE
         run: npm run test:agent-readiness
+      - name: Tests del mapa de agentes — BLOQUEANTE
+        run: npm run test:agent-map
 
   frontend:
     name: Frontend build + tests (micopay/frontend)
