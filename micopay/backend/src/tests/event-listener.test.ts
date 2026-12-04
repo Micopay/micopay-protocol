@@ -30,6 +30,7 @@ import {
   type ParsedEscrowEvent,
 } from '../services/event-dispatcher.service.js';
 import db from '../db/schema.js';
+import { getTradeDetailForParticipant } from '../services/trade.service.js';
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
@@ -499,6 +500,35 @@ async function testParseDeclinedEvent() {
   console.log('  ✓ parseEscrowEvent handles declined event');
 }
 
+async function testParseReportedEvent() {
+  const tradeId = Buffer.from('e'.repeat(64), 'hex');
+  const parsed = parseEscrowEvent({
+    id: 'evt-parse-reported',
+    contractId: TEST_CONTRACT,
+    topic: ['reported'],
+    value: [tradeId, 'GBUYER...', 123456],
+    txHash: 'tx_reported',
+    ledger: 503,
+  }, (v: unknown) => v);
+
+  ok(parsed !== null, 'reported is a known event');
+  strictEqual(parsed!.type, 'reported');
+  strictEqual(parsed!.contractTradeIdHex, 'e'.repeat(64));
+  strictEqual(parsed!.report?.buyer, 'GBUYER...');
+  strictEqual(parsed!.report?.protectedUntilLedger, 123456);
+
+  const short = parseEscrowEvent({
+    id: 'evt-parse-reported-short',
+    contractId: TEST_CONTRACT,
+    topic: ['reported'],
+    value: [tradeId, 'GBUYER...'],
+    txHash: 'tx_reported_short',
+    ledger: 504,
+  }, (v: unknown) => v);
+  strictEqual(short, null, 'reported without its ledger is malformed');
+  console.log('  ✓ parseEscrowEvent handles reported event');
+}
+
 async function testParseLockedEvent() {
   const tradeId = Buffer.from('c'.repeat(64), 'hex');
   const mockParser = (v: unknown) => v;
@@ -777,6 +807,51 @@ async function testApplyDeclinedUpdatesCancelledTradeToRefunded() {
   console.log('  ✓ applyEscrowEvent(declined) confirms the early return');
 }
 
+async function testDeclinedEventShowsAsDeclineInTradeDetail() {
+  // B2: el listener guardaba `settlement: 'declined'` y la pantalla busca
+  // 'decline'; un rechazo se mostraba como reembolso por vencimiento.
+  const contractTradeId = '5f'.repeat(32);
+  const tradeId = randomUUID();
+  await insertTestTrade({ id: tradeId, status: 'locked', contractTradeId });
+
+  await applyEscrowEvent({
+    type: 'declined',
+    contractId: TEST_CONTRACT,
+    contractTradeIdHex: contractTradeId,
+    eventId: 'evt-declined-kind',
+    txHash: 'tx_declined_kind',
+    ledger: 402,
+  });
+
+  const row = await db.getOne<{ buyer_id: string }>('SELECT buyer_id FROM trades WHERE id = $1', [tradeId]);
+  const detail = await getTradeDetailForParticipant(tradeId, row!.buyer_id);
+  strictEqual(detail.trade.status, 'refunded');
+  strictEqual(detail.refund_kind, 'decline', 'A declined event reads as a decline, not a timeout');
+  console.log('  ✓ declined event → refund_kind decline');
+}
+
+async function testReportedEventDoesNotChangeTrade() {
+  const contractTradeId = '6a'.repeat(32);
+  const tradeId = randomUUID();
+  await insertTestTrade({ id: tradeId, status: 'revealing', contractTradeId });
+
+  await applyEscrowEvent({
+    type: 'reported',
+    contractId: TEST_CONTRACT,
+    contractTradeIdHex: contractTradeId,
+    eventId: 'evt-reported-1',
+    txHash: 'tx_reported_1',
+    ledger: 403,
+    report: { buyer: 'GBUYER...', protectedUntilLedger: 9000 },
+  });
+
+  const after = await db.getOne<{ status: string; release_tx_hash: string | null }>(
+    'SELECT status, release_tx_hash FROM trades WHERE id = $1', [tradeId]);
+  strictEqual(after?.status, 'revealing', 'A paid report does not settle the trade');
+  ok(!after?.release_tx_hash, 'No settlement hash');
+  console.log('  ✓ applyEscrowEvent(reported) leaves the trade as it was');
+}
+
 // ── H1 · identidad contrato + trade_id ────────────────────────────────────
 //
 // El trade_id es sha256(secret_hash) y el hash es publico. Un atacante puede
@@ -920,9 +995,9 @@ const SUITES = [
   { name: 'EscrowEventListener — reconnect', tests: [testReconnectAfterError, testGapOnOldestLedgerError] },
   { name: 'WP4 — durable and complete events', tests: [testFailedDispatchIsRetriedOnce, testFailedDispatchHoldsTheCursor, testAllPagesAreProcessed, testPageCapResumesOnNextPoll, testFailureOnSecondPageKeepsItsLedger] },
   { name: 'EscrowEventListener — deduplication', tests: [testDuplicateEventSkipped, testDuplicateAcrossPolls] },
-  { name: 'parseEscrowEvent', tests: [testParseReleasedEvent, testParseRefundedEvent, testParseDeclinedEvent, testParseLockedEvent, testParseUnknownEventReturnsNull, testParseMalformedValueReturnsNull, testParseWrongTradeIdLength] },
+  { name: 'parseEscrowEvent', tests: [testParseReleasedEvent, testParseRefundedEvent, testParseDeclinedEvent, testParseReportedEvent, testParseLockedEvent, testParseUnknownEventReturnsNull, testParseMalformedValueReturnsNull, testParseWrongTradeIdLength] },
   { name: 'H1 — contract + trade_id identity', tests: [testRefundFromOtherContractDoesNotTouchTrade, testRefundFromOwnContractStillSettles, testSameTradeIdInTwoContractsOnlyMatchingRowChanges, testParseRejectsEventWithoutContract, testParseRejectsFailedCallEvent, testListenerSkipsEventFromAnotherContract] },
-  { name: 'applyEscrowEvent — idempotency', tests: [testApplyReleasedIdempotentOnCompleted, testApplyRefundedSettlesCancelledTrade, testLateRefundedEventKeepsRefundedTrade, testRefundedEventIsIdempotent, testApplyReleasedUpdatesActiveTradeToCompleted, testApplyRefundedUpdatesActiveTradeToRefunded, testApplyDeclinedUpdatesCancelledTradeToRefunded] },
+  { name: 'applyEscrowEvent — idempotency', tests: [testApplyReleasedIdempotentOnCompleted, testApplyRefundedSettlesCancelledTrade, testLateRefundedEventKeepsRefundedTrade, testRefundedEventIsIdempotent, testApplyReleasedUpdatesActiveTradeToCompleted, testApplyRefundedUpdatesActiveTradeToRefunded, testApplyDeclinedUpdatesCancelledTradeToRefunded, testDeclinedEventShowsAsDeclineInTradeDetail, testReportedEventDoesNotChangeTrade] },
 ];
 
 async function runAll() {
