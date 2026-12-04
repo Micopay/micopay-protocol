@@ -17,16 +17,17 @@ import {
 } from './assetRate.service.js';
 import { StrKey, TransactionBuilder, Networks } from '@stellar/stellar-sdk';
 import { config } from '../config.js';
+import { withKeyedLock } from '../lib/keyedMutex.js';
 import pino from 'pino';
 import { generateTradeSecret, encryptSecret, decryptSecret } from './secret.service.js';
 import { createHash, randomBytes } from 'crypto';
 import type { FastifyRequest } from 'fastify';
-import { prepareLockTx, submitLockTx, prepareReleaseTx, submitReleaseTx, prepareDeclineTx, submitDeclineTx, callRefundOnChain, verifyLockOnChain, assertNotReplayed, readEscrowTrade } from './stellar.service.js';
+import { prepareLockTx, submitLockTx, prepareReleaseTx, submitReleaseTx, prepareDeclineTx, submitDeclineTx, callRefundOnChain, prepareRefundTx, submitRefundTx, preparePaidReportTx, submitPaidReportTx, verifyLockOnChain, assertNotReplayed, readEscrowTrade } from './stellar.service.js';
 import {
   recordLockSubmission, clearLockAttempt, markLockConfirmed, resolveSubmittedLock, contractTradeIdFor, LockConfirmingError,
   lockAttemptMayHaveLanded,
 } from './lockAttempt.service.js';
-import { escrowContractForTrade, escrowContractSupportsDecline } from './escrowContract.js';
+import { escrowContractForTrade, escrowContractSupportsDecline, escrowContractSupportsPaidReport } from './escrowContract.js';
 import { assertReceiverCanReceive } from './receiverReadiness.service.js';
 import { assertEscrowCollectable } from './escrowCollectable.service.js';
 import { fundsRefundTiming, tradeDeadline } from './fundsDeadline.service.js';
@@ -681,10 +682,32 @@ export async function getTradeDetailForParticipant(tradeId: string, userId: stri
     refund_kind = settlement ? 'decline' : 'timeout';
   }
 
+  // #514: hasta cuando puede el cliente de un deposito apretar "Pague y no me
+  // confirmaron" antes de que el barrido le devuelva la cripto al agente. Lo
+  // calcula el servidor para que la app no repita el margen. `null` cuando no
+  // aplica: no es el cliente, no hay fondos, ya hay constancia o reclamo, la
+  // revisa soporte o el reembolso ya empezo.
+  let cash_claim_deadline: string | null = null;
+  const graceEndsAt = depositGraceEndsAt(trade);
+  if (
+    graceEndsAt
+    && trade.buyer_id === userId
+    && trade.lock_tx_hash
+    && !trade.release_tx_hash
+    && ['locked', 'revealing', 'cancelled'].includes(trade.status)
+    && !cashConfirmed
+    && !trade.chain_review_reason
+    && !trade.refund_started_at
+    && !(await getOpenCashClaim(trade.id))
+  ) {
+    cash_claim_deadline = graceEndsAt.toISOString();
+  }
+
   return {
     trade,
     decline_available,
     refund_kind,
+    cash_claim_deadline,
     // #2/#17: la entrega ya quedo registrada (cash-out). La pantalla del agente
     // ofrece liberar y la del cliente deja de pedir otro QR.
     cash_handoff_confirmed: Boolean(cashConfirmed),
@@ -1784,14 +1807,19 @@ async function executeRefundOnChain(
   trade: { status: string; secret_hash: string; asset_code?: string | null; escrow_contract_id?: string | null },
   actorUserId: string,
   extraMetadata: Record<string, unknown> = {},
+  /** Firmada en la app por el participante; sin ella firma la plataforma (barrido). */
+  signed?: { xdr: string; callerAddress: string },
 ): Promise<RefundTradeResult> {
   let refundTxHash: string;
 
   if (!config.mockStellar) {
     const secretHashBytes = Buffer.from(trade.secret_hash, 'hex');
     const tradeIdBytes = createHash('sha256').update(secretHashBytes).digest();
+    const contractId = escrowContractForTrade(trade);
 
-    const result = await callRefundOnChain({ request, contractId: escrowContractForTrade(trade), tradeIdBytes });
+    const result = signed
+      ? await submitRefundTx({ request, contractId, signedXdr: signed.xdr, callerAddress: signed.callerAddress, tradeIdBytes })
+      : await callRefundOnChain({ request, contractId, tradeIdBytes });
     refundTxHash = result.txHash;
   } else {
     refundTxHash = `mock_refund_${Date.now()}_${randomBytes(4).toString('hex')}`;
@@ -1858,7 +1886,12 @@ export interface RefundEligibility {
     /** D4: el cliente reclamo haber pagado; lo revisa soporte. */
     | 'cash_claim_open'
     /** WP3: no se pudo leer el plazo en cadena; nunca se toma por vencido. */
-    | 'unverifiable';
+    | 'unverifiable'
+    /**
+     * #514: deposito vencido dentro del margen. El cliente todavia puede
+     * reportar el pago; `refund_available_at` dice desde cuando se puede.
+     */
+    | 'cash_claim_window';
   /** Caducidad de la solicitud. */
   expires_at: string;
   /**
@@ -1920,88 +1953,164 @@ export async function getRefundEligibility(
     }
     throw err;
   }
+  // #514: en un deposito manda el mas tardio de los dos plazos, el del
+  // contrato y el margen para que el cliente reporte el pago.
+  const graceEndsAt = depositGraceEndsAt(trade);
+  const availableAt = graceEndsAt && graceEndsAt > timing.availableAt ? graceEndsAt : timing.availableAt;
+  const inGrace = Boolean(graceEndsAt && graceEndsAt > now);
   const withTiming = {
     ...base,
-    refund_available_at: timing.availableAt.toISOString(),
-    seconds_remaining: timing.reached ? 0 : Math.max(1, secondsUntil(timing.availableAt)),
+    refund_available_at: availableAt.toISOString(),
+    seconds_remaining: timing.reached && !inGrace ? 0 : Math.max(1, secondsUntil(availableAt)),
   };
   if (!timing.reached) {
     return { ...withTiming, eligible: false, reason: 'not_expired_yet' };
   }
+  if (inGrace) {
+    return { ...withTiming, eligible: false, reason: 'cash_claim_window' };
+  }
 
   return { ...withTiming, eligible: true, reason: 'eligible' };
+}
+
+/**
+ * Las mismas revisiones para armar el reembolso y para enviarlo: la app no
+ * firma algo que la accion luego rechace.
+ */
+async function getRefundableTrade(tradeId: string, userId: string, onLoad?: (status: string) => void) {
+  const trade = await db.getOne('SELECT * FROM trades WHERE id = $1', [tradeId]);
+  if (!trade) throw new NotFoundError('Trade not found');
+  onLoad?.(trade.status);
+
+  // Either participant may trigger the refund — the contract's refund() is
+  // permissionless and always pays out to trade.seller (whoever locked the
+  // funds), so it doesn't matter which side of the trade calls this. This
+  // matters most for the cashout flow, where the caller who locked their
+  // own crypto is `seller_id`, not `buyer_id`.
+  if (trade.seller_id !== userId && trade.buyer_id !== userId) {
+    throw new ForbiddenError('Not a participant of this trade');
+  }
+
+  if (!trade.lock_tx_hash) {
+    throw new ConflictError('No hay fondos en cadena para reembolsar en este intercambio');
+  }
+
+  // 'cancelled' is deliberately allowed through here: cancelling a
+  // locked/revealing trade (see cancelTrade below) no longer implies the
+  // on-chain funds have been settled — it only stops the app-level flow.
+  // Only 'completed' (buyer already released) and 'refunded' (already
+  // settled) are terminal on-chain states that make a refund() call moot.
+  if (['completed', 'refunded'].includes(trade.status)) {
+    throw new ConflictError(`No se puede reembolsar un intercambio en estado ${trade.status}`);
+  }
+
+  // D2 (decision de producto 2026-10-29): con la entrega de efectivo
+  // confirmada, quien bloqueo la cripto ya recibio el efectivo. MicoPay no le
+  // devuelve tambien la cripto por su cuenta; el caso va a soporte. El
+  // contrato sigue aceptando un refund directo: esto no lo impide, solo
+  // evita que la app lo ofrezca.
+  if (await hasCashConfirmation(trade)) {
+    throw new ConflictError(
+      'CASH_HANDOFF_CONFIRMED',
+      'La entrega de efectivo ya fue confirmada. Este intercambio lo revisa soporte.',
+      `Trade ${tradeId} has a confirmed cash handoff; refund goes to support`,
+    );
+  }
+  // D4: el reclamo del cliente pesa igual que una constancia hasta que
+  // soporte lo resuelva.
+  if (await getOpenCashClaim(tradeId)) {
+    throw new ConflictError(
+      'CASH_CLAIM_OPEN',
+      'El cliente reportó que ya pagó. Este intercambio lo revisa soporte.',
+      `Trade ${tradeId} has an open cash claim; refund goes to support`,
+    );
+  }
+
+  // WP3: el contrato solo acepta `refund` cuando su ledger llega a
+  // `timeout_ledger`, que corre desde el lock. Antes se miraba `expires_at`
+  // (desde la creacion) y el reembolso fallaba en cadena.
+  const timing = await fundsRefundTiming(trade);
+  if (!timing.reached) {
+    throw new TradeStateError(
+      'TRADE_NOT_EXPIRED',
+      'El intercambio aún no ha expirado. Espera a que venza el tiempo.',
+      `Trade ${tradeId}: on-chain timeout not reached (est. ${timing.availableAt.toISOString()})`,
+    );
+  }
+
+  // #514: el agente es quien se queda con el efectivo y la cripto si el
+  // boton se salta el margen. Un deposito vencido espera igual que en el
+  // barrido.
+  const graceEndsAt = depositGraceEndsAt(trade);
+  if (graceEndsAt && graceEndsAt > new Date()) {
+    throw new TradeStateError(
+      'CASH_CLAIM_WINDOW',
+      `El cliente todavía puede reportar el pago; podrás recuperar los fondos a las ${formatTimeMx(graceEndsAt)}.`,
+      `Trade ${tradeId}: deposit grace until ${graceEndsAt.toISOString()}`,
+    );
+  }
+  return trade;
+}
+
+/** Arma refund() para que lo firme el participante en su telefono. */
+export async function prepareRefundTrade(request: FastifyRequest, tradeId: string, userId: string) {
+  const trade = await getRefundableTrade(tradeId, userId);
+  if (config.mockStellar) return { mock: true as const };
+
+  const caller = await db.getOne<{ stellar_address: string }>(
+    'SELECT stellar_address FROM users WHERE id = $1',
+    [userId],
+  );
+  if (!caller) throw new NotFoundError('User not found');
+
+  const tradeIdBytes = createHash('sha256').update(Buffer.from(trade.secret_hash, 'hex')).digest();
+  const { xdr, networkPassphrase } = await prepareRefundTx({
+    request,
+    contractId: escrowContractForTrade(trade),
+    callerAddress: caller.stellar_address,
+    tradeIdBytes,
+  });
+  return { xdr, network_passphrase: networkPassphrase };
 }
 
 export async function refundTrade(
   request: FastifyRequest,
   tradeId: string,
   userId: string,
+  signedXdr?: string,
 ): Promise<RefundTradeResult> {
   request.log.info({ trade_id: tradeId, user_id: userId, category: 'trade.lifecycle' }, '[trade] Refunding trade');
   let fromState = UNKNOWN_STATE;
 
   try {
-    const trade = await db.getOne('SELECT * FROM trades WHERE id = $1', [tradeId]);
-    if (!trade) throw new NotFoundError('Trade not found');
-    fromState = trade.status;
+    const trade = await getRefundableTrade(tradeId, userId, (status) => { fromState = status; });
 
-    // Either participant may trigger the refund — the contract's refund() is
-    // permissionless and always pays out to trade.seller (whoever locked the
-    // funds), so it doesn't matter which side of the trade calls this. This
-    // matters most for the cashout flow, where the caller who locked their
-    // own crypto is `seller_id`, not `buyer_id`.
-    if (trade.seller_id !== userId && trade.buyer_id !== userId) {
-      throw new ForbiddenError('Not a participant of this trade');
-    }
-
-    if (!trade.lock_tx_hash) {
-      throw new ConflictError('No hay fondos en cadena para reembolsar en este intercambio');
-    }
-
-    // 'cancelled' is deliberately allowed through here: cancelling a
-    // locked/revealing trade (see cancelTrade below) no longer implies the
-    // on-chain funds have been settled — it only stops the app-level flow.
-    // Only 'completed' (buyer already released) and 'refunded' (already
-    // settled) are terminal on-chain states that make a refund() call moot.
-    if (['completed', 'refunded'].includes(trade.status)) {
-      throw new ConflictError(`No se puede reembolsar un intercambio en estado ${trade.status}`);
-    }
-
-    // D2 (decision de producto 2026-10-29): con la entrega de efectivo
-    // confirmada, quien bloqueo la cripto ya recibio el efectivo. MicoPay no le
-    // devuelve tambien la cripto por su cuenta; el caso va a soporte. El
-    // contrato sigue aceptando un refund directo: esto no lo impide, solo
-    // evita que la app lo ofrezca.
-    if (await hasCashConfirmation(trade)) {
-      throw new ConflictError(
-        'CASH_HANDOFF_CONFIRMED',
-        'La entrega de efectivo ya fue confirmada. Este intercambio lo revisa soporte.',
-        `Trade ${tradeId} has a confirmed cash handoff; refund goes to support`,
+    let signed: { xdr: string; callerAddress: string } | undefined;
+    if (signedXdr && !config.mockStellar) {
+      const caller = await db.getOne<{ stellar_address: string }>(
+        'SELECT stellar_address FROM users WHERE id = $1',
+        [userId],
       );
+      if (!caller) throw new NotFoundError('User not found');
+      signed = { xdr: signedXdr, callerAddress: caller.stellar_address };
     }
-    // D4: el reclamo del cliente pesa igual que una constancia hasta que
-    // soporte lo resuelva.
-    if (await getOpenCashClaim(tradeId)) {
+
+    // #514: la decision final con la fila tomada, igual que el barrido. Si el
+    // cliente reclamo despues de la revision de arriba, aqui se ve.
+    if (!(await startRefundDecision(tradeId))) {
       throw new ConflictError(
         'CASH_CLAIM_OPEN',
         'El cliente reportó que ya pagó. Este intercambio lo revisa soporte.',
-        `Trade ${tradeId} has an open cash claim; refund goes to support`,
+        `Trade ${tradeId} got a cash claim before the refund started`,
       );
     }
-
-    // WP3: el contrato solo acepta `refund` cuando su ledger llega a
-    // `timeout_ledger`, que corre desde el lock. Antes se miraba `expires_at`
-    // (desde la creacion) y el reembolso fallaba en cadena.
-    const timing = await fundsRefundTiming(trade);
-    if (!timing.reached) {
-      throw new TradeStateError(
-        'TRADE_NOT_EXPIRED',
-        'El intercambio aún no ha expirado. Espera a que venza el tiempo.',
-        `Trade ${tradeId}: on-chain timeout not reached (est. ${timing.availableAt.toISOString()})`,
-      );
+    try {
+      return await executeRefundOnChain(request, tradeId, trade, userId, signed ? { signed_by: 'participant' } : {}, signed);
+    } catch (err) {
+      // No se completo: se quita la marca para que el cliente pueda reclamar.
+      await clearRefundDecision(tradeId).catch(() => {});
+      throw err;
     }
-
-    return await executeRefundOnChain(request, tradeId, trade, userId);
   } catch (error) {
     await logTransitionFailure({
       tradeId,
@@ -2036,16 +2145,21 @@ export async function sweepPendingRefunds(
   // mock-mode 'cancelled' trades permanently stuck, unlike production.
   const candidates = await db.getMany<{
     id: string; status: string; secret_hash: string; seller_id: string; expires_at: string;
+    flow: string | null; chain_review_reason: string | null;
   }>(
+    // #514: `chain_review_reason` lo pone la conciliacion
+    // (escrowReconciliation.service.ts) cuando la cadena y la base no cuadran.
+    // Esa operacion la revisa soporte; el barrido no la toca.
     // `expires_at < NOW()` sigue siendo un filtro previo valido: el lock ocurre
     // despues de crear la solicitud y dura lo mismo que ella, asi que el plazo
     // en cadena nunca vence antes. Lo decide `fundsRefundTiming` abajo.
     `SELECT id, status, secret_hash, seller_id, expires_at, asset_code, escrow_contract_id,
             lock_tx_hash, funds_timeout_ledger, funds_expires_at_estimate,
-            flow, reveal_requested_at FROM trades
+            flow, reveal_requested_at, chain_review_reason FROM trades
      WHERE status IN ('cancelled', 'locked', 'revealing')
        AND lock_tx_hash IS NOT NULL
        AND release_tx_hash IS NULL
+       AND chain_review_reason IS NULL
        AND expires_at < NOW()`,
   );
 
@@ -2058,6 +2172,11 @@ export async function sweepPendingRefunds(
     // The contract itself would reject an early call (TimeoutNotReached),
     // but failing fast here avoids a wasted RPC round-trip either way.
     if (new Date(trade.expires_at) > new Date()) continue;
+    if (trade.chain_review_reason) continue;
+    // #514: un deposito vencido espera el margen antes de reembolsarse, para que
+    // el cliente que ya pago alcance a reclamar. El cash-out no espera.
+    const graceEndsAt = depositGraceEndsAt(trade);
+    if (graceEndsAt && graceEndsAt > new Date()) continue;
     // D2/D4: con constancia de efectivo o reclamo abierto no se reembolsa sola;
     // la revisa soporte. WP5 (#10): sin ninguna de las dos, una operacion
     // `locked`/`revealing` vencida regresa a quien bloqueo igual que una
@@ -2069,11 +2188,22 @@ export async function sweepPendingRefunds(
       );
       continue;
     }
+    let refundStarted = false;
     try {
       // WP3: el ledger del contrato decide. Un RPC caido deja la fila para el
       // siguiente ciclo; nunca se toma como "ya vencio".
       const timing = await fundsRefundTiming(trade);
       if (!timing.reached) continue;
+      // #514: la decision final, con la fila tomada. Si el cliente reclamo
+      // despues de la revision de arriba, aqui se ve y no se reembolsa.
+      if (!(await startRefundDecision(trade.id))) {
+        logger.warn(
+          { trade_id: trade.id, status: trade.status, category: 'trade.lifecycle' },
+          '[refund-sweep] Cash claim opened before the refund started — left for support',
+        );
+        continue;
+      }
+      refundStarted = true;
       // Attribute the audit trail to the seller (the actual funds recipient)
       // since there's no HTTP-authenticated actor for a background sweep.
       await executeRefundOnChain(request, trade.id, trade, trade.seller_id, {
@@ -2082,6 +2212,9 @@ export async function sweepPendingRefunds(
       swept++;
     } catch (err) {
       failed++;
+      // El reembolso no se completo: se quita la marca para que el cliente
+      // pueda reclamar y el siguiente ciclo lo vuelva a intentar.
+      if (refundStarted) await clearRefundDecision(trade.id).catch(() => {});
       logger.error(
         { err, trade_id: trade.id, category: 'trade.lifecycle' },
         '[refund-sweep] Failed to auto-refund cancelled trade',
@@ -2233,6 +2366,92 @@ export async function getCashHandoff(tradeId: string): Promise<CashHandoff | nul
 }
 
 /**
+ * Retiro: el agente (buyer del escrow) ya entrego el efectivo y lo deja en
+ * cadena con report_paid(), antes de liberar. Si la liberacion falla o tarda,
+ * el contrato no deja que el cliente se reembolse en 24 horas. Devuelve la
+ * operacion solo si la constancia aplica y todavia no se dejo.
+ */
+async function getDeliveryReportTarget(tradeId: string, userId: string) {
+  const trade = await db.getOne('SELECT * FROM trades WHERE id = $1', [tradeId]);
+  if (!trade) throw new NotFoundError('TRADE_NOT_FOUND', 'El intercambio no existe', 'Trade not found');
+  if (trade.flow !== 'cashout' || trade.buyer_id !== userId || trade.provider_id !== userId) {
+    throw new ForbiddenError(
+      'DELIVERY_REPORT_NOT_ALLOWED',
+      'Solo el agente de un retiro puede dejar la constancia de entrega.',
+      `User ${userId} cannot report delivery on trade ${tradeId}`,
+    );
+  }
+  if (trade.status !== 'revealing' || trade.release_tx_hash) return null;
+  const handoff = await getCashHandoff(tradeId);
+  if (!handoff || handoff.provider_id !== userId) {
+    throw new ConflictError(
+      'CASH_HANDOFF_REQUIRED',
+      'Escanea el código del cliente antes de dejar la constancia.',
+      `Trade ${tradeId} is a cashout with no confirmed cash handoff`,
+    );
+  }
+  if (!escrowContractSupportsPaidReport(trade)) return null;
+  const reported = await db.getOne(
+    `SELECT id FROM audit_log WHERE trade_id = $1 AND metadata->>'paid_report_tx_hash' IS NOT NULL`,
+    [tradeId],
+  );
+  return reported ? null : trade;
+}
+
+/** Arma report_paid() para que lo firme el agente. `{ onchain: false }` si no aplica. */
+export async function prepareDeliveryReport(request: FastifyRequest, tradeId: string, userId: string) {
+  const trade = await getDeliveryReportTarget(tradeId, userId);
+  if (!trade) return { onchain: false as const };
+  const agent = await db.getOne<{ stellar_address: string }>(
+    'SELECT stellar_address FROM users WHERE id = $1',
+    [userId],
+  );
+  if (!agent) throw new NotFoundError('User not found');
+  const tradeIdBytes = createHash('sha256').update(Buffer.from(trade.secret_hash, 'hex')).digest();
+  const { xdr, networkPassphrase } = await preparePaidReportTx({
+    request,
+    contractId: escrowContractForTrade(trade),
+    buyerAddress: agent.stellar_address,
+    tradeIdBytes,
+  });
+  return { onchain: true as const, xdr, network_passphrase: networkPassphrase };
+}
+
+/** Envia la constancia de entrega firmada por el agente y la registra. */
+export async function recordDeliveryReport(
+  request: FastifyRequest,
+  tradeId: string,
+  userId: string,
+  signedXdr: string,
+): Promise<{ paid_report_tx_hash: string | null }> {
+  const trade = await getDeliveryReportTarget(tradeId, userId);
+  if (!trade) return { paid_report_tx_hash: null };
+  const agent = await db.getOne<{ stellar_address: string }>(
+    'SELECT stellar_address FROM users WHERE id = $1',
+    [userId],
+  );
+  if (!agent) throw new NotFoundError('User not found');
+  const tradeIdBytes = createHash('sha256').update(Buffer.from(trade.secret_hash, 'hex')).digest();
+  const { txHash } = await submitPaidReportTx({
+    request,
+    contractId: escrowContractForTrade(trade),
+    signedXdr,
+    buyerAddress: agent.stellar_address,
+    tradeIdBytes,
+  });
+  await assertNotReplayed(txHash, 'trade/delivery-report', userId);
+  await insertTradeAuditEvent({
+    tradeId,
+    fromState: trade.status,
+    toState: trade.status,
+    actor: userId,
+    requestId: getRequestId(request),
+    metadata: { success: true, delivery_reported: true, paid_report_tx_hash: txHash },
+  });
+  return { paid_report_tx_hash: txHash };
+}
+
+/**
  * Constancia de que el efectivo ya cambio de manos (D2, D4). Con ella la app no
  * cancela, no ofrece decline y no reembolsa: el caso va a soporte.
  *
@@ -2247,6 +2466,119 @@ export async function hasCashConfirmation(trade: {
 }): Promise<boolean> {
   if (trade.flow === 'deposit' && trade.reveal_requested_at) return true;
   return Boolean(await getCashHandoff(trade.id));
+}
+
+/**
+ * #514 · Margen del efectivo en depositos.
+ *
+ * EL HUECO: en un deposito el cliente entrega el efectivo mientras la operacion
+ * esta `locked`. Si el agente no escanea su QR, la operacion vence y el barrido
+ * (cada 5 min) le devolvia la cripto al agente casi de inmediato: el agente se
+ * quedaba con el efectivo y con la cripto, y el cliente no alcanzaba a apretar
+ * "Pague y no me confirmaron".
+ *
+ * LO QUE ESTO ES, Y LO QUE NO: el momento desde el que el barrido puede
+ * reembolsar un deposito vencido, `expires_at + margen`. Solo RETRASA el
+ * barrido; no adelanta nada ni cambia `fundsRefundTiming` ni el contrato, que
+ * siguen decidiendo si la cadena ya admite `refund()`. Un retiro (cash-out)
+ * devuelve `null`: ahi el efectivo lo entrega el agente y no hay que esperar.
+ */
+/** Hora de Mexico para mensajes al usuario: el servidor corre en UTC. */
+function formatTimeMx(when: Date): string {
+  return when.toLocaleTimeString('es-MX', {
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'America/Mexico_City',
+  });
+}
+
+export function depositGraceEndsAt(trade: {
+  flow?: string | null;
+  expires_at?: string | Date | null;
+}): Date | null {
+  if (trade.flow !== 'deposit' || !trade.expires_at) return null;
+  const expiresAt = new Date(trade.expires_at).getTime();
+  if (Number.isNaN(expiresAt)) return null;
+  return new Date(expiresAt + config.refundSweepDepositGraceMinutes * 60_000);
+}
+
+/**
+ * #514 · La carrera entre el reclamo y el reembolso.
+ *
+ * EL HUECO: el barrido preguntaba "¿hay reclamo?" y, si no, llamaba a la
+ * cadena. Entre esa pregunta y el reembolso el cliente podia apretar "Pague y
+ * no me confirmaron": quedaban un reclamo abierto y los fondos ya devueltos.
+ *
+ * LO QUE ESTO ES, Y LO QUE NO: las dos decisiones (el barrido marca
+ * `refund_started_at`; `openCashClaim` inserta el reclamo) se toman con la MISMA
+ * fila de `trades` bloqueada. En PostgreSQL es `SELECT … FOR UPDATE` dentro de
+ * una transaccion: la segunda en llegar espera a que la primera confirme y
+ * despues lee lo que esta dejo (READ COMMITTED toma una foto nueva por
+ * sentencia, y `FOR UPDATE` devuelve la version ya confirmada de la fila). Asi
+ * una de las dos gana y la otra se entera. Funciona aunque haya varias
+ * instancias del backend.
+ *
+ * Lo usan el barrido y el boton "Recuperar fondos" (`refundTrade`). Llamar a
+ * `refund()` del contrato directo, fuera de la app, no pasa por aqui. En el store en memoria (tests sin PostgreSQL) no hay
+ * transacciones; ahi se serializa con `withKeyedLock`, que solo vale dentro de
+ * un proceso, el mismo supuesto que ya tiene ese store.
+ */
+type LockedTradeQuery = <T = any>(text: string, params: unknown[]) => Promise<T[]>;
+
+async function withTradeRowLock<T>(
+  tradeId: string,
+  fn: (trade: any | null, q: LockedTradeQuery) => Promise<T>,
+): Promise<T> {
+  const lockSql = 'SELECT * FROM trades WHERE id = $1 FOR UPDATE';
+  if (!dbPool) {
+    return withKeyedLock(`trade-row:${tradeId}`, async () => {
+      const q: LockedTradeQuery = async (text, params) => db.getMany(text, params as any[]);
+      const [trade] = await q(lockSql.replace(' FOR UPDATE', ''), [tradeId]);
+      return fn(trade ?? null, q);
+    });
+  }
+  // Todo dentro de la transaccion usa ESTE cliente: pedir otro al pool
+  // mientras se sostiene el lock puede agotar el pool (max 10) con peticiones
+  // que esperan esa misma fila.
+  const client = await dbPool.connect();
+  try {
+    await client.query('BEGIN');
+    const q: LockedTradeQuery = async (text, params) => (await client.query(text, params)).rows;
+    const [trade] = await q(lockSql, [tradeId]);
+    const result = await fn(trade ?? null, q);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * #514: el barrido o el boton "Recuperar fondos" deciden reembolsar. Devuelve
+ * `false` si ya hay un reclamo abierto (gano el cliente); si no, deja la marca
+ * y devuelve `true`.
+ */
+async function startRefundDecision(tradeId: string): Promise<boolean> {
+  return withTradeRowLock(tradeId, async (trade, q) => {
+    if (!trade) return false;
+    const [claim] = await q(
+      `SELECT trade_id FROM trade_cash_claims WHERE trade_id = $1 AND status = 'open'`,
+      [tradeId],
+    );
+    if (claim) return false;
+    // Como parametro y no `NOW()`: el store en memoria resuelve `NOW()` solo
+    // como valor suelto, y asi las dos rutas escriben lo mismo.
+    await q('UPDATE trades SET refund_started_at = $2 WHERE id = $1', [tradeId, new Date().toISOString()]);
+    return true;
+  });
+}
+
+/** #514: el reembolso fallo; el cliente vuelve a poder reclamar. */
+async function clearRefundDecision(tradeId: string): Promise<void> {
+  await db.execute('UPDATE trades SET refund_started_at = NULL WHERE id = $1', [tradeId]);
 }
 
 export interface CashClaim {
@@ -2268,16 +2600,11 @@ export async function getOpenCashClaim(tradeId: string): Promise<CashClaim | nul
 }
 
 /**
- * D4: "Pagué y no me confirmaron". Solo el cliente de un deposito con fondos
- * bloqueados. No mueve fondos: deja la palabra del cliente, bloquea el
- * reembolso por la app y avisa a soporte. Repetirlo devuelve el mismo reclamo.
+ * Revisiones previas del reclamo, fuera del lock de la fila: deciden si hay
+ * que dejar la constancia en cadena antes de registrarlo. La decision final
+ * se repite dentro de `openCashClaim`.
  */
-export async function openCashClaim(
-  request: FastifyRequest,
-  tradeId: string,
-  userId: string,
-  note?: string,
-): Promise<CashClaim> {
+async function getPaidReportTarget(tradeId: string, userId: string) {
   const trade = await db.getOne('SELECT * FROM trades WHERE id = $1', [tradeId]);
   if (!trade) throw new NotFoundError('TRADE_NOT_FOUND', 'El intercambio no existe', 'Trade not found');
   if (trade.flow !== 'deposit' || trade.buyer_id !== userId) {
@@ -2294,28 +2621,133 @@ export async function openCashClaim(
       `Trade ${tradeId} is ${trade.status}; no locked funds to hold`,
     );
   }
+  const needsChain = escrowContractSupportsPaidReport(trade) && !(await getOpenCashClaim(tradeId));
+  return { trade, needsChain };
+}
 
-  const existing = await getOpenCashClaim(tradeId);
-  if (existing) return existing;
+/**
+ * Arma report_paid() para que el cliente lo firme. `{ onchain: false }` si el
+ * contrato de la operacion no lo tiene o el reclamo ya existe: la app manda el
+ * reclamo sin firma.
+ */
+export async function prepareCashClaim(request: FastifyRequest, tradeId: string, userId: string) {
+  const { trade, needsChain } = await getPaidReportTarget(tradeId, userId);
+  if (!needsChain) return { onchain: false as const };
 
-  // Un doble toque manda dos reclamos a la vez: el segundo devuelve el primero
-  // en vez de chocar con la llave primaria.
-  const claim = await db.insertUnique<CashClaim>(
-    `INSERT INTO trade_cash_claims (trade_id, claimant_id, note, status)
-     VALUES ($1, $2, $3, 'open')
-     RETURNING trade_id, claimant_id, note, status, created_at`,
-    [tradeId, userId, note?.trim() || null],
-    'trade_id',
+  const buyer = await db.getOne<{ stellar_address: string }>(
+    'SELECT stellar_address FROM users WHERE id = $1',
+    [userId],
   );
-  if (!claim) {
-    const concurrent = await getOpenCashClaim(tradeId);
-    if (concurrent) return concurrent;
-    throw new ConflictError(
-      'CASH_CLAIM_CLOSED',
-      'Soporte ya revisó el reclamo de esta operación.',
-      `Trade ${tradeId} already has a resolved cash claim`,
+  if (!buyer) throw new NotFoundError('Buyer not found');
+  const tradeIdBytes = createHash('sha256').update(Buffer.from(trade.secret_hash, 'hex')).digest();
+  const { xdr, networkPassphrase } = await preparePaidReportTx({
+    request,
+    contractId: escrowContractForTrade(trade),
+    buyerAddress: buyer.stellar_address,
+    tradeIdBytes,
+  });
+  return { onchain: true as const, xdr, network_passphrase: networkPassphrase };
+}
+
+/**
+ * D4: "Pagué y no me confirmaron". Solo el cliente de un deposito con fondos
+ * bloqueados. No mueve fondos: deja la palabra del cliente, bloquea el
+ * reembolso por la app y avisa a soporte. Repetirlo devuelve el mismo reclamo.
+ * Si el contrato tiene report_paid(), la constancia queda tambien en cadena y
+ * frena refund() 24 horas para cualquiera, no solo para la app.
+ */
+export async function openCashClaim(
+  request: FastifyRequest,
+  tradeId: string,
+  userId: string,
+  note?: string,
+  signedXdr?: string,
+): Promise<CashClaim> {
+  let paidReportTxHash: string | null = null;
+  const { trade: target, needsChain } = await getPaidReportTarget(tradeId, userId);
+  if (needsChain) {
+    if (target.refund_started_at) {
+      throw new ConflictError(
+        'CASH_CLAIM_NOT_ALLOWED',
+        'Esta operación ya no tiene fondos en garantía que revisar.',
+        `Trade ${tradeId} refund already started by the sweep`,
+      );
+    }
+    if (!signedXdr) {
+      throw new BadRequestError(
+        'SIGNED_XDR_REQUIRED',
+        'Falta la constancia de pago firmada.',
+        'signed_xdr is required for escrow contracts with report_paid',
+      );
+    }
+    const buyer = await db.getOne<{ stellar_address: string }>(
+      'SELECT stellar_address FROM users WHERE id = $1',
+      [userId],
     );
+    if (!buyer) throw new NotFoundError('Buyer not found');
+    const tradeIdBytes = createHash('sha256').update(Buffer.from(target.secret_hash, 'hex')).digest();
+    const result = await submitPaidReportTx({
+      request,
+      contractId: escrowContractForTrade(target),
+      signedXdr,
+      buyerAddress: buyer.stellar_address,
+      tradeIdBytes,
+    });
+    await assertNotReplayed(result.txHash, 'trade/paid-report', userId);
+    paidReportTxHash = result.txHash;
   }
+
+  // #514: la decision se toma con la fila del trade bloqueada, la misma que
+  // toma el barrido antes de reembolsar (ver `withTradeRowLock`). Dentro del
+  // lock todo es secuencial: un doble toque espera y devuelve el mismo reclamo.
+  const outcome = await withTradeRowLock(tradeId, async (trade, q) => {
+    if (!trade) throw new NotFoundError('TRADE_NOT_FOUND', 'El intercambio no existe', 'Trade not found');
+    if (trade.flow !== 'deposit' || trade.buyer_id !== userId) {
+      throw new ForbiddenError(
+        'CASH_CLAIM_NOT_ALLOWED',
+        'Solo el cliente de un depósito puede reportar que ya pagó.',
+        `User ${userId} cannot open a cash claim on trade ${tradeId}`,
+      );
+    }
+    if (!trade.lock_tx_hash || trade.release_tx_hash || !['locked', 'revealing', 'cancelled'].includes(trade.status)) {
+      throw new ConflictError(
+        'CASH_CLAIM_NOT_ALLOWED',
+        'Esta operación ya no tiene fondos en garantía que revisar.',
+        `Trade ${tradeId} is ${trade.status}; no locked funds to hold`,
+      );
+    }
+    const [existing] = await q<CashClaim>(
+      `SELECT trade_id, claimant_id, note, status, created_at FROM trade_cash_claims
+       WHERE trade_id = $1`,
+      [tradeId],
+    );
+    if (existing?.status === 'open') return { trade, claim: existing, created: false };
+    // #514: el barrido ya decidio reembolsar y esta llamando a la cadena. Mismo
+    // mensaje que una operacion sin fondos: para el cliente, la garantia ya se va.
+    if (trade.refund_started_at) {
+      throw new ConflictError(
+        'CASH_CLAIM_NOT_ALLOWED',
+        'Esta operación ya no tiene fondos en garantía que revisar.',
+        `Trade ${tradeId} refund already started by the sweep`,
+      );
+    }
+    if (existing) {
+      throw new ConflictError(
+        'CASH_CLAIM_CLOSED',
+        'Soporte ya revisó el reclamo de esta operación.',
+        `Trade ${tradeId} already has a resolved cash claim`,
+      );
+    }
+    const [claim] = await q<CashClaim>(
+      `INSERT INTO trade_cash_claims (trade_id, claimant_id, note, status)
+       VALUES ($1, $2, $3, 'open')
+       RETURNING trade_id, claimant_id, note, status, created_at`,
+      [tradeId, userId, note?.trim() || null],
+    );
+    return { trade, claim, created: true };
+  });
+  const { trade, claim } = outcome;
+  if (!outcome.created) return claim;
 
   await insertTradeAuditEvent({
     tradeId,
@@ -2323,7 +2755,11 @@ export async function openCashClaim(
     toState: trade.status,
     actor: userId,
     requestId: getRequestId(request),
-    metadata: { success: true, cash_claim_opened: true },
+    metadata: {
+      success: true,
+      cash_claim_opened: true,
+      ...(paidReportTxHash ? { paid_report_tx_hash: paidReportTxHash } : {}),
+    },
   });
   request.log.warn(
     { trade_id: tradeId, user_id: userId, category: 'trade.support' },

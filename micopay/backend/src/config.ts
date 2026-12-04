@@ -191,9 +191,27 @@ function parseAssetIssuers(raw: string | undefined): Record<string, string> {
   return map;
 }
 
+export const DEFAULT_DEPOSIT_GRACE_MINUTES = 15;
+
+/**
+ * #514: margen del barrido para depositos. `parseInt` a secas aceptaria "15m"
+ * como 15 y "-5" como -5; un margen negativo ADELANTARIA el reembolso, justo
+ * lo contrario de lo que protege. Solo un entero >= 0; lo demas usa 15.
+ */
+export function parseGraceMinutes(raw: string | undefined): number {
+  const trimmed = raw?.trim() ?? '';
+  if (!/^\d+$/.test(trimmed)) return DEFAULT_DEPOSIT_GRACE_MINUTES;
+  return Number(trimmed);
+}
+
 const ESCROW_ASSET_ISSUERS = parseAssetIssuers(process.env.ESCROW_ASSET_ISSUERS);
 
 const ESCROW_DECLINE_CONTRACT_IDS = (process.env.ESCROW_DECLINE_CONTRACT_IDS || '')
+  .split(',')
+  .map((value) => value.trim())
+  .filter(Boolean);
+
+const ESCROW_PAID_REPORT_CONTRACT_IDS = (process.env.ESCROW_PAID_REPORT_CONTRACT_IDS || '')
   .split(',')
   .map((value) => value.trim())
   .filter(Boolean);
@@ -219,6 +237,8 @@ export const config = {
   escrowAssetIssuers: ESCROW_ASSET_ISSUERS as Readonly<Record<string, string>>,
   /** Contract IDs deployed with buyer-authorized decline(). */
   escrowDeclineContractIds: ESCROW_DECLINE_CONTRACT_IDS as readonly string[],
+  /** Contract IDs deployed with buyer-authorized report_paid() (constancia de pago). */
+  escrowPaidReportContractIds: ESCROW_PAID_REPORT_CONTRACT_IDS as readonly string[],
   /** Activo por defecto de las operaciones nuevas (ver assetRate.service). */
   escrowAsset: ESCROW_ASSET_ENV,
   /**
@@ -290,6 +310,10 @@ export const config = {
   // un lock. Decision de producto del 2026-10-30 (WP3): bloquear a minutos de
   // que venza la solicitud no deja tiempo para encontrarse y entregar.
   lockMinRequestMarginMinutes: parseInt(process.env.LOCK_MIN_REQUEST_MARGIN_MINUTES || '30', 10),
+  // #514: minutos que el barrido espera, despues del vencimiento, antes de
+  // reembolsar un DEPOSITO. Es el tiempo que tiene el cliente que ya entrego
+  // el efectivo para apretar "Pague y no me confirmaron".
+  refundSweepDepositGraceMinutes: parseGraceMinutes(process.env.REFUND_SWEEP_DEPOSIT_GRACE_MINUTES),
 
   // Rate Limiting
   clientErrorRateLimitWindowMs: parseInt(process.env.CLIENT_ERROR_RATE_LIMIT_WINDOW_MS || '60000', 10),
@@ -422,6 +446,11 @@ export function validateConfig() {
     for (const contractId of config.escrowDeclineContractIds) {
       if (!/^C[A-Z2-7]{55}$/.test(contractId)) {
         errors.push(`ESCROW_DECLINE_CONTRACT_IDS contains an invalid contract ID: ${contractId}`);
+      }
+    }
+    for (const contractId of config.escrowPaidReportContractIds) {
+      if (!/^C[A-Z2-7]{55}$/.test(contractId)) {
+        errors.push(`ESCROW_PAID_REPORT_CONTRACT_IDS contains an invalid contract ID: ${contractId}`);
       }
     }
 
