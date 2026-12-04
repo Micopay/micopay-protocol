@@ -59,7 +59,7 @@ async function runDisputeTests() {
   // 2. Create test trades
   const trade1 = await db.getOne<{ id: string }>(
     `INSERT INTO trades (seller_id, buyer_id, flow, provider_id, amount_mxn, amount_stroops, platform_fee_mxn, secret_hash, status, expires_at)
-     VALUES ($1, $2, 'deposit', $3, 1000, 10000000000, 8, 'hash_test_1', 'locked', NOW() + INTERVAL '1 hour')
+     VALUES ($1, $2, 'deposit', $3, 1000, 10000000000, 8, 'aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11', 'locked', NOW() + INTERVAL '1 hour')
      RETURNING id`,
     [seller.id, buyer.id, seller.id],
   );
@@ -171,93 +171,68 @@ async function runDisputeTests() {
 
   console.log('✅ GET /admin/disputes tests passed.');
 
-  // --- TEST C: Resolve Dispute - Refund Buyer (POST /admin/disputes/:id/resolve) ---
-  console.log('Testing resolution: refund_buyer...');
+  // --- TEST C: La resolución desde el panel está desactivada ---
+  // Soporte no mueve fondos ni cambia el estado de una operación. La ruta
+  // responde 503 para cualquier resolución y no toca trades, disputas, usuarios
+  // ni la cadena (con MOCK_STELLAR=false y un RPC inalcanzable, una llamada a
+  // la cadena terminaría en otro código, no en 503).
+  console.log('Testing POST /admin/disputes/:id/resolve is disabled...');
 
-  const resResolve1 = await app.inject({
+  const resolveNonAdmin = await app.inject({
     method: 'POST',
     url: `/admin/disputes/${dispute1Data.dispute.id}/resolve`,
-    headers: { authorization: `Bearer ${adminToken}` },
-    payload: {
-      resolution: 'refund_buyer',
-      note: 'Buyer verified evidence of no cash handoff',
-    },
+    headers: { authorization: `Bearer ${buyerToken}` },
+    payload: { resolution: 'refund_buyer' },
   });
-  strictEqual(resResolve1.statusCode, 200, 'Resolution 1 successful');
-  const resolve1Data = resResolve1.json();
-  strictEqual(resolve1Data.dispute.status, 'resolved');
-  strictEqual(resolve1Data.dispute.resolution, 'refund_buyer');
-  strictEqual(resolve1Data.trade.status, 'refunded');
+  ok([401, 403].includes(resolveNonAdmin.statusCode), 'Non-admin still blocked');
 
-  // Verify audit log entry
-  const auditLogs1 = await db.getMany('SELECT * FROM audit_log WHERE entity_id = $1 OR trade_id = $2', [
-    dispute1Data.dispute.id,
-    trade1.id,
-  ]);
-  ok(auditLogs1.length > 0, 'Audit log entries recorded');
-
-  // Re-resolving should fail with Conflict
-  const resReResolve = await app.inject({
-    method: 'POST',
-    url: `/admin/disputes/${dispute1Data.dispute.id}/resolve`,
-    headers: { authorization: `Bearer ${adminToken}` },
-    payload: { resolution: 'release_seller' },
+  const snapshot = async () => ({
+    trades: await db.getMany<any>(
+      'SELECT id, status, release_tx_hash, completed_at, secret_enc, secret_nonce FROM trades WHERE id IN ($1, $2, $3) ORDER BY id',
+      [trade1.id, trade2.id, trade3.id],
+    ),
+    disputes: await db.getMany<any>(
+      'SELECT id, status, resolution, resolved_by, resolved_at FROM trade_disputes WHERE trade_id IN ($1, $2, $3) ORDER BY id',
+      [trade1.id, trade2.id, trade3.id],
+    ),
+    users: await db.getMany<any>(
+      'SELECT id, COALESCE(is_banned, false) AS is_banned FROM users WHERE id IN ($1, $2) ORDER BY id',
+      [buyer.id, seller.id],
+    ),
   });
-  strictEqual(resReResolve.statusCode, 409, 'Cannot re-resolve an already resolved dispute');
 
-  console.log('✅ Refund buyer resolution tests passed.');
+  const before = JSON.stringify(await snapshot());
 
-  // --- TEST D: Resolve Dispute - Release to Seller ---
-  console.log('Testing resolution: release_seller...');
+  const attempts: Array<{ disputeId: string; payload: Record<string, string> }> = [
+    { disputeId: dispute1Data.dispute.id, payload: { resolution: 'refund_buyer', note: 'n' } },
+    { disputeId: dispute1Data.dispute.id, payload: { resolution: 'buyer_wins' } },
+    { disputeId: dispute2Data.dispute.id, payload: { resolution: 'release_seller' } },
+    { disputeId: dispute2Data.dispute.id, payload: { resolution: 'seller_wins' } },
+    { disputeId: dispute3Data.dispute.id, payload: { resolution: 'ban_party', ban_target: 'seller' } },
+    { disputeId: dispute3Data.dispute.id, payload: { resolution: 'ban_seller', outcome: 'release_seller' } },
+    { disputeId: dispute3Data.dispute.id, payload: { resolution: 'ban_buyer', outcome: 'refund_buyer' } },
+    // Por ID de operación y sin cuerpo válido: también 503
+    { disputeId: trade1.id, payload: { resolution: 'release_seller' } },
+    { disputeId: dispute1Data.dispute.id, payload: {} },
+  ];
 
-  const resResolve2 = await app.inject({
-    method: 'POST',
-    url: `/admin/disputes/${dispute2Data.dispute.id}/resolve`,
-    headers: { authorization: `Bearer ${adminToken}` },
-    payload: {
-      resolution: 'release_seller',
-      note: 'Seller demonstrated completed handoff',
-    },
-  });
-  strictEqual(resResolve2.statusCode, 200, 'Resolution 2 successful');
-  const resolve2Data = resResolve2.json();
-  strictEqual(resolve2Data.dispute.status, 'resolved');
-  strictEqual(resolve2Data.dispute.resolution, 'release_seller');
-  strictEqual(resolve2Data.trade.status, 'completed');
+  for (const { disputeId, payload } of attempts) {
+    const res = await app.inject({
+      method: 'POST',
+      url: `/admin/disputes/${disputeId}/resolve`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload,
+    });
+    strictEqual(res.statusCode, 503, `resolve ${JSON.stringify(payload)} → 503`);
+    strictEqual(res.json().code, 'DISPUTE_RESOLUTION_DISABLED');
+  }
 
-  console.log('✅ Release seller resolution tests passed.');
+  strictEqual(JSON.stringify(await snapshot()), before, 'Trades, disputes and users unchanged');
 
-  // --- TEST E: Resolve Dispute - Ban Party ---
-  console.log('Testing resolution: ban_party (ban seller)...');
+  const stillOpen = await db.getOne<{ status: string }>('SELECT status FROM trade_disputes WHERE id = $1', [dispute1Data.dispute.id]);
+  strictEqual(stillOpen?.status, 'open', 'Dispute stays open');
 
-  const resResolve3 = await app.inject({
-    method: 'POST',
-    url: `/admin/disputes/${dispute3Data.dispute.id}/resolve`,
-    headers: { authorization: `Bearer ${adminToken}` },
-    payload: {
-      resolution: 'ban_party',
-      ban_target: 'seller',
-      note: 'Banning fraudulent merchant',
-    },
-  });
-  strictEqual(resResolve3.statusCode, 200, 'Resolution 3 successful');
-  const resolve3Data = resResolve3.json();
-  strictEqual(resolve3Data.banned_user_id, seller.id, 'Seller banned');
-  strictEqual(resolve3Data.trade.status, 'refunded', 'Buyer refunded when seller banned');
-
-  // Verify seller is now banned in DB
-  const sellerDb = await db.getOne<{ is_banned: boolean }>('SELECT is_banned FROM users WHERE id = $1', [seller.id]);
-  strictEqual(sellerDb?.is_banned, true, 'Seller is_banned flag set');
-
-  // Banned seller cannot make authenticated requests
-  const resBannedReq = await app.inject({
-    method: 'GET',
-    url: '/trades/active',
-    headers: { authorization: `Bearer ${sellerToken}` },
-  });
-  strictEqual(resBannedReq.statusCode, 403, 'Banned seller blocked by auth middleware');
-
-  console.log('✅ Ban party resolution tests passed.');
+  console.log('✅ Resolution route disabled; nothing changed.');
 
   console.log('🎉 All Dispute Resolution Tests Passed Successfully!');
 }

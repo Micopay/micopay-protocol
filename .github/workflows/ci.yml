@@ -61,6 +61,8 @@ jobs:
         run: npm run test:trades-network-inventory
       - name: Tests de preparación de agentes — BLOQUEANTE
         run: npm run test:agent-readiness
+      - name: Tests de disputas — BLOQUEANTE
+        run: npm run test:disputes
 
   frontend:
     name: Frontend build + tests (micopay/frontend)
