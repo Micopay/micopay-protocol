@@ -59,6 +59,8 @@ jobs:
         run: npm run test:event-listener
       - name: Tests del inventario por red — BLOQUEANTE
         run: npm run test:trades-network-inventory
+      - name: Tests de preparación de agentes — BLOQUEANTE
+        run: npm run test:agent-readiness
 
   frontend:
     name: Frontend build + tests (micopay/frontend)
