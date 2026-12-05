@@ -94,6 +94,17 @@ export function diditWorkflowIdForLevel(level: 1 | 2): string | undefined {
   return level === 2 ? process.env.DIDIT_WORKFLOW_ID_L2 : process.env.DIDIT_WORKFLOW_ID;
 }
 
+/**
+ * Nivel que otorga una sesión pedida para `level`. Con un solo paso, los dos
+ * niveles apuntan al mismo workflow (el completo, con domicilio): la sesión
+ * vale nivel 2 aunque la app haya pedido el 1, y nadie se verifica dos veces.
+ */
+export function diditGrantedLevel(level: 1 | 2): 1 | 2 {
+  const l1 = process.env.DIDIT_WORKFLOW_ID;
+  const l2 = process.env.DIDIT_WORKFLOW_ID_L2;
+  return l1 && l2 && l1 === l2 ? 2 : level;
+}
+
 export async function createDiditSession(params: CreateDiditSessionParams): Promise<DiditSession> {
   const response = await diditClient("/v3/session/", {
     method: "POST",

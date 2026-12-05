@@ -11,6 +11,7 @@ import {
   diditPayloadEnvironment,
   diditRecordChangedAt,
   diditWorkflowIdForLevel,
+  diditGrantedLevel,
   extractDiditDecisionReason,
   mapDiditStatus,
 } from '../services/didit.service.js';
@@ -178,7 +179,7 @@ async function startDiditKyc(request: any) {
       `INSERT INTO kyc_didit_sessions (session_id, user_id, requested_level, status, environment, workflow_id)
        VALUES ($1, $2, $3, 'pending', $4, $5)
        RETURNING *`,
-      [session.sessionId, userId, level, currentDiditEnvironment(), workflowId],
+      [session.sessionId, userId, diditGrantedLevel(level), currentDiditEnvironment(), workflowId],
       'session_id',
     );
 
@@ -244,11 +245,12 @@ async function getDiditStatus(request: any) {
   //
   // C0: solo sesiones del entorno actual. Una aprobación de sandbox no puede
   // mostrarse como "aprobada" en live, y una aprobada pero vencida tampoco:
-  // el nivel vigente ya dijo arriba que no alcanza.
+  // el nivel vigente ya dijo arriba que no alcanza. Una sesión de nivel 2 en
+  // curso también cuenta para el 1 (con un solo paso, toda sesión es de nivel 2).
   const session = await db.getOne<DiditSessionRow>(
     `SELECT session_id, user_id, requested_level, status, decision_reason
      FROM kyc_didit_sessions
-     WHERE user_id = $1 AND requested_level = $2 AND environment = $3
+     WHERE user_id = $1 AND requested_level >= $2 AND environment = $3
      ORDER BY created_at DESC LIMIT 1`,
     [userId, requestedLevel, currentDiditEnvironment()],
   );
