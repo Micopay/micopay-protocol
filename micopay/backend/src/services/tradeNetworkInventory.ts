@@ -9,9 +9,9 @@
  *   creo. Antes de `mainnetSince` solo existia testnet.
  * - Si no se puede acreditar: `unverified` («No verificable»).
  *
- * Las operaciones con fondos posiblemente en el contrato (abiertas, o
- * canceladas con lock y sin liquidacion) se leen en cadena: `cancelled` en
- * PostgreSQL no prueba el resultado en cadena.
+ * Las operaciones con fondos posiblemente en el contrato (abiertas, vencidas
+ * o canceladas sin liquidacion, con o sin `lock_tx_hash`) se leen en cadena:
+ * `cancelled` en PostgreSQL no prueba el resultado en cadena.
  */
 import { createHash } from 'crypto';
 
@@ -59,10 +59,19 @@ export interface InventoryEntry {
   chain: ChainReading | null;
 }
 
-/** Operaciones cuyo resultado en cadena hay que leer. */
+/**
+ * Operaciones cuyo resultado en cadena hay que leer: las que no tienen
+ * liquidacion registrada y no se cerraron como completada o reembolsada.
+ *
+ * No se exige `lock_tx_hash`: un lock que llego a la red pero que la app nunca
+ * confirmo (N1, lock huerfano) deja la fila en `pending` o `cancelled` sin hash
+ * y con los fondos en el contrato. Antes de WP2 ni siquiera se guardaba el hash
+ * del envio, asi que la cadena es la unica forma de saberlo. Si nunca hubo
+ * lock, `get_trade` responde `not_found`.
+ */
 export function needsChainRead(t: InventoryTradeRow): boolean {
-  if (!t.lock_tx_hash || t.release_tx_hash) return false;
-  return ['pending', 'locked', 'revealing', 'cancelled', 'disputed'].includes(t.status);
+  if (t.release_tx_hash) return false;
+  return ['pending', 'locked', 'revealing', 'cancelled', 'expired', 'disputed'].includes(t.status);
 }
 
 /** trade_id del contrato: sha256 de los bytes de `secret_hash`. */

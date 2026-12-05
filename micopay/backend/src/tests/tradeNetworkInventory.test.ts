@@ -66,7 +66,12 @@ function testLegacyWithoutContract() {
 function testWhichTradesAreReadOnChain() {
   ok(needsChainRead(row({ status: 'locked', release_tx_hash: null })));
   ok(needsChainRead(row({ status: 'cancelled', release_tx_hash: null })), 'cancelled does not prove the chain result');
-  ok(!needsChainRead(row({ status: 'pending', lock_tx_hash: null, release_tx_hash: null })), 'Never locked → no funds');
+  // N1: un lock que llego a la red sin que la app lo confirmara deja la fila
+  // sin lock_tx_hash y con los fondos en el contrato.
+  ok(needsChainRead(row({ status: 'pending', lock_tx_hash: null, release_tx_hash: null })), 'orphan lock: pending without lock_tx_hash is read');
+  ok(needsChainRead(row({ status: 'cancelled', lock_tx_hash: null, release_tx_hash: null })), 'orphan lock: cancelled without lock_tx_hash is read');
+  ok(needsChainRead(row({ status: 'expired', release_tx_hash: null })), 'expired is allowed by the CHECK and may hold funds');
+  ok(!needsChainRead(row({ status: 'refunded', release_tx_hash: null })), 'refunded is settled');
   ok(!needsChainRead(row({ status: 'cancelled' })), 'Settled (release_tx_hash) → not read');
   ok(!needsChainRead(row({ status: 'completed', release_tx_hash: null })));
   console.log('  ✓ only trades that may hold funds are read on chain');
