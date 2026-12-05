@@ -303,16 +303,11 @@ async function testStatus_didit_doesNotUseLevel1ForLevel2() {
   const userId = await seedUser();
   const token = makeToken(app, userId);
 
+  // C0: el nivel sale de la sesion aprobada del entorno, con su fecha.
   await db.execute(
-    `INSERT INTO kyc_didit_sessions (session_id, user_id, requested_level, status)
-     VALUES ($1, $2, 1, 'approved')`,
-    ['sess-approved-l1', userId],
-  );
-  await db.execute(
-    `UPDATE users
-     SET kyc_level = 1, kyc_provider = 'didit', kyc_level_verified_at = NOW()
-     WHERE id = $1`,
-    [userId],
+    `INSERT INTO kyc_didit_sessions (session_id, user_id, requested_level, status, environment, approved_at)
+     VALUES ($1, $2, 1, 'approved', 'sandbox', $3)`,
+    [`sess-approved-l1-${userId}`, userId, new Date().toISOString()],
   );
 
   const level1 = await app.inject({
@@ -375,6 +370,9 @@ async function testFullPath_startWebhookApproves() {
   const webhookBodyObj = {
     session_id: 'sess-full-path-1',
     status: 'Approved',
+    // C0: el entorno firmado tiene que coincidir con el del backend.
+    environment: 'sandbox',
+    created_at: Math.floor(Date.now() / 1000),
     vendor_data: userId,
     decision: { status: 'Approved', id_verifications: [{ status: 'Approved', warnings: [] }] },
   };
@@ -451,6 +449,7 @@ async function testWebhook_declinedDoesNotRaiseKycLevel() {
   const rawBody = JSON.stringify({
     session_id: 'sess-declined-1',
     status: 'Declined',
+    environment: 'sandbox',
     vendor_data: userId,
     decision: { status: 'Declined', liveness_checks: [{ status: 'Declined', warnings: [{ risk: 'LIVENESS_FAILED' }] }] },
   });
@@ -478,6 +477,33 @@ async function testWebhook_declinedDoesNotRaiseKycLevel() {
   await app.close();
 }
 
+async function testStart_didit_singleStepGrantsLevel2() {
+  const app = await createApp();
+  const userId = await seedUser();
+  const token = makeToken(app, userId);
+  mockDiditSessionCreate('sess-single-step');
+
+  const savedL1 = process.env.DIDIT_WORKFLOW_ID;
+  process.env.DIDIT_WORKFLOW_ID = process.env.DIDIT_WORKFLOW_ID_L2;
+  try {
+    const res = await app.inject({ method: 'POST', url: '/defi/kyc/start?provider=didit', headers: { authorization: `Bearer ${token}` } });
+    strictEqual(res.statusCode, 200);
+    strictEqual(lastDiditRequest!.body.workflow_id, 'test_workflow_l2');
+    const session = await db.getOne<{ requested_level: number }>(
+      `SELECT requested_level FROM kyc_didit_sessions WHERE session_id = $1`,
+      ['sess-single-step'],
+    );
+    strictEqual(Number(session!.requested_level), 2, 'one workflow for both levels: the session is level 2');
+
+    const status = await app.inject({ method: 'GET', url: '/defi/kyc/status?provider=didit', headers: { authorization: `Bearer ${token}` } });
+    strictEqual(JSON.parse(status.body).status, 'pending', 'the level-1 status sees the level-2 session in progress');
+  } finally {
+    process.env.DIDIT_WORKFLOW_ID = savedL1;
+  }
+  console.log('POST /defi/kyc/start?provider=didit: single step stores level 2 OK');
+  await app.close();
+}
+
 async function run() {
   console.log('Running Didit KYC provider tests...\n');
   testSignatureVerification_valid();
@@ -491,6 +517,7 @@ async function run() {
   await testStart_didit_returnsOnboardingUrlAndCreatesSession();
   await testStart_didit_level2UsesItsOwnWorkflow();
   await testStart_didit_reusedSessionNotInsertedTwice();
+  await testStart_didit_singleStepGrantsLevel2();
   await testStatus_didit_doesNotUseLevel1ForLevel2();
   testMapDiditStatus_exactV3Vocabulary();
   testExtractDiditDecisionReason();

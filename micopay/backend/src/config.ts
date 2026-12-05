@@ -412,7 +412,23 @@ export function validateConfig() {
     }
   }
 
+  // C0: el entorno de Didit decide qué aprobaciones cuentan. Un valor raro no
+  // se interpreta: con 'live' mal escrito, el backend aceptaría sandbox.
+  const diditEnvironment = process.env.DIDIT_ENVIRONMENT;
+  if (diditEnvironment !== undefined && diditEnvironment !== 'live' && diditEnvironment !== 'sandbox') {
+    errors.push("DIDIT_ENVIRONMENT must be 'live' or 'sandbox'.");
+  }
+
   if (config.isProduction) {
+    // En producción el entorno se declara, no se supone, y llega con su llave,
+    // sus dos workflows y su secreto: cambiar uno sin los otros mezclaría
+    // sesiones de un entorno con avisos del otro.
+    if (diditEnvironment === undefined) {
+      errors.push("DIDIT_ENVIRONMENT is required in production ('live' or 'sandbox').");
+    }
+    for (const name of ['DIDIT_API_KEY', 'DIDIT_WORKFLOW_ID', 'DIDIT_WORKFLOW_ID_L2', 'DIDIT_WEBHOOK_SECRET']) {
+      if (!process.env[name]) errors.push(`${name} is required in production.`);
+    }
     if (!process.env.JWT_SECRET || config.jwtSecret === 'dev_jwt_secret' || config.jwtSecret.length < 32) {
       errors.push("JWT_SECRET is missing or too weak (min 32 chars) — required in production.");
     }

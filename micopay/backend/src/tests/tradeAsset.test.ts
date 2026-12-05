@@ -30,6 +30,7 @@ import Fastify from 'fastify';
 import fastifyJwt from '@fastify/jwt';
 import { strictEqual, ok } from 'assert';
 import db, { pool } from '../db/schema.js';
+import { approveKycSession } from './kycFixtures.js';
 import { config } from '../config.js';
 import { tradeRoutes } from '../routes/trades.js';
 import { createTrade, escrowAmountsForTrade } from '../services/trade.service.js';
@@ -69,6 +70,8 @@ async function createUser(label: string): Promise<string> {
     // 1 + 46 + 9 = 56, el largo exacto de una direccion Stellar.
     [`G${'D'.repeat(46)}${suffix}`, `wpa_${suffix}`, `hash_wpa_${label}_${suffix}`, true, 'online', false],
   );
+  // C0: un agente activo necesita KYC vigente para recibir operaciones.
+  if (row?.id) await approveKycSession(row.id, 1);
   if (!row?.id) throw new Error(`Failed to seed user ${label}`);
   return row.id;
 }

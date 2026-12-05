@@ -1,6 +1,7 @@
 import { strictEqual, ok } from "assert";
 import { randomUUID } from "crypto";
 import db from "../db/schema.js";
+import { approveKycSession } from "./kycFixtures.js";
 import {
   getEffectiveKycLevel,
   getRequiredKycLevel,
@@ -22,6 +23,10 @@ async function seedUser(overrides: {
     [stellarAddress, `kyc_${randomUUID().slice(0, 8)}`, kycLevel, kycVerifiedAt],
   );
   if (!user?.id) throw new Error("Failed to seed user");
+  // C0: el nivel sale de una sesion aprobada; la columna es solo cache.
+  if (kycLevel > 0 && kycVerifiedAt) {
+    await approveKycSession(user.id, kycLevel, { approvedAt: kycVerifiedAt });
+  }
   return user.id;
 }
 
@@ -60,6 +65,69 @@ async function testEffectiveKycLevel_expiredVerificationDowngrades() {
   const level = await getEffectiveKycLevel(userId);
   strictEqual(level, 0, "a verification older than kycLevelExpiryDays should downgrade to level 0");
   console.log("getEffectiveKycLevel: expiry downgrade OK");
+}
+
+// ── C0: el nivel sale de las sesiones del entorno de Didit del backend ─────
+
+async function withDiditEnvironment<T>(env: "live" | "sandbox", fn: () => Promise<T>): Promise<T> {
+  const previous = process.env.DIDIT_ENVIRONMENT;
+  process.env.DIDIT_ENVIRONMENT = env;
+  try {
+    return await fn();
+  } finally {
+    if (previous === undefined) delete process.env.DIDIT_ENVIRONMENT;
+    else process.env.DIDIT_ENVIRONMENT = previous;
+  }
+}
+
+async function testC0_cacheColumnAloneGrantsNothing() {
+  // Nivel escrito solo en la columna, sin sesion que lo respalde.
+  const userId = await seedUser();
+  await db.execute(
+    `UPDATE users SET kyc_level = 2, kyc_provider = 'didit', kyc_level_verified_at = $2 WHERE id = $1`,
+    [userId, new Date().toISOString()],
+  );
+  strictEqual(await getEffectiveKycLevel(userId), 0, "la cache sola no da nivel");
+  console.log("C0: users.kyc_level sin sesion aprobada no cuenta OK");
+}
+
+async function testC0_sandboxApprovalDoesNotCountInLive() {
+  const userId = await seedUser();
+  await approveKycSession(userId, 2, { environment: "sandbox" });
+  strictEqual(await withDiditEnvironment("sandbox", () => getEffectiveKycLevel(userId)), 2, "en sandbox cuenta");
+  strictEqual(await withDiditEnvironment("live", () => getEffectiveKycLevel(userId)), 0, "en live no");
+  console.log("C0: una aprobacion de sandbox no cuenta en live OK");
+}
+
+async function testC0_sandboxL2PlusLiveL1IsL1() {
+  const userId = await seedUser();
+  await approveKycSession(userId, 2, { environment: "sandbox" });
+  await approveKycSession(userId, 1, { environment: "live" });
+  strictEqual(await withDiditEnvironment("live", () => getEffectiveKycLevel(userId)), 1, "L2 de sandbox + L1 live = L1");
+  console.log("C0: L2 de sandbox + L1 live da L1 OK");
+}
+
+async function testC0_renewalAtSameLevelExtends() {
+  const userId = await seedUser();
+  const old = new Date(Date.now() - 400 * 24 * 60 * 60 * 1000).toISOString();
+  await approveKycSession(userId, 1, { approvedAt: old });
+  strictEqual(await getEffectiveKycLevel(userId), 0, "la vieja vencio");
+  await approveKycSession(userId, 1);
+  strictEqual(await getEffectiveKycLevel(userId), 1, "renovar al mismo nivel la vuelve vigente");
+  console.log("C0: renovar al mismo nivel extiende la vigencia OK");
+}
+
+async function testC0_pendingOrRejectedGrantNothing() {
+  const userId = await seedUser();
+  for (const status of ["pending", "rejected"]) {
+    await db.execute(
+      `INSERT INTO kyc_didit_sessions (session_id, user_id, requested_level, status, environment, approved_at)
+       VALUES ($1, $2, 2, $3, 'sandbox', $4)`,
+      [`c0_${status}_${randomUUID()}`, userId, status, new Date().toISOString()],
+    );
+  }
+  strictEqual(await getEffectiveKycLevel(userId), 0, "solo las aprobadas cuentan");
+  console.log("C0: sesiones pendientes o rechazadas no dan nivel OK");
 }
 
 async function testEffectiveKycLevel_neverVerifiedIsZero() {
@@ -121,6 +189,11 @@ async function run() {
   await testEffectiveKycLevel_freshVerificationCounts();
   await testEffectiveKycLevel_expiredVerificationDowngrades();
   await testEffectiveKycLevel_neverVerifiedIsZero();
+  await testC0_cacheColumnAloneGrantsNothing();
+  await testC0_sandboxApprovalDoesNotCountInLive();
+  await testC0_sandboxL2PlusLiveL1IsL1();
+  await testC0_renewalAtSameLevelExtends();
+  await testC0_pendingOrRejectedGrantNothing();
   await testAssertKycTierSufficient_neverThrowsWhenGateDisabled();
   await testAuditTrailWritesAndQueries();
   console.log("All kyc-gate.service tests passed.");

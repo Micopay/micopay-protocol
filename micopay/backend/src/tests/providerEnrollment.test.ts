@@ -24,6 +24,7 @@
 
 import { strictEqual, ok } from "assert";
 import db, { pool } from "../db/schema.js";
+import { approveKycSession } from "./kycFixtures.js";
 import {
   enrollProvider,
   activateProvider,
@@ -65,6 +66,9 @@ async function setKyc(userId: string, level: number, provider: string | null) {
     level,
     provider,
   ]);
+  // C0: lo que cuenta es la sesion aprobada de Didit; la columna es cache.
+  // Etherfuse se queda solo en la columna, que es justo lo que no debe contar.
+  if (provider === "didit" && level > 0) await approveKycSession(userId, level);
 }
 
 async function setLocationAndLimits(userId: string) {
