@@ -879,12 +879,13 @@ async function testRefundFromOtherContractDoesNotTouchTrade() {
     });
   }
 
-  const after = await db.getOne<{ status: string; secret_enc: string | null; release_tx_hash: string | null }>(
+  const after = await db.getOne<{ status: string; secret_enc: string | Buffer | null; release_tx_hash: string | null }>(
     'SELECT status, secret_enc, release_tx_hash FROM trades WHERE id = $1',
     [tradeId],
   );
   strictEqual(after?.status, 'revealing', 'A foreign contract event must not settle the trade');
-  strictEqual(after?.secret_enc, 'enc_keep', 'A foreign contract event must not wipe the secret');
+  // secret_enc es BYTEA: PostgreSQL lo devuelve como Buffer; el store en memoria, como texto.
+  strictEqual(after?.secret_enc?.toString() ?? null, 'enc_keep', 'A foreign contract event must not wipe the secret');
   strictEqual(after?.release_tx_hash ?? null, null, 'A foreign contract event must not record a settlement');
   console.log('  ✓ refunded/declined/released from another contract leave the trade untouched');
 }
