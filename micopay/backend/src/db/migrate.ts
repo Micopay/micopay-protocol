@@ -37,19 +37,57 @@ function orderedFiles(): SqlFile[] {
 }
 
 /**
- * Apply all pending migrations. Idempotent and safe to call on every boot.
- * Throws on failure (caller decides whether to exit).
+ * Llave del candado de sesión (`pg_advisory_lock`) que toma el runner. Dos
+ * runners a la vez (dos tareas arrancando, o la tarea de migración y un
+ * arranque viejo) se esperan en vez de aplicar el mismo archivo dos veces.
+ */
+export const MIGRATION_LOCK_KEY = 4_242_001;
+
+/** Los archivos que esta imagen trae, en el orden en que se aplican. */
+export function expectedMigrations(): string[] {
+  return orderedFiles().map((f) => f.name);
+}
+
+/**
+ * Archivos de esta imagen que la base todavía no tiene. Vacío = la base
+ * está al día o más adelante: una base con migraciones que esta imagen no
+ * conoce (de una versión más nueva) sí le sirve, para que un despliegue
+ * solapado no tumbe a la versión anterior.
+ */
+export async function pendingMigrations(databaseUrl = process.env.DATABASE_URL): Promise<string[]> {
+  if (!databaseUrl) throw new Error('DATABASE_URL is not set — cannot check the schema version.');
+  const pool = new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 15_000, max: 1 });
+  try {
+    const exists = await pool.query(`SELECT to_regclass('schema_migrations') IS NOT NULL AS ok`);
+    if (!exists.rows[0]?.ok) return expectedMigrations();
+    const { rows } = await pool.query<{ filename: string }>('SELECT filename FROM schema_migrations');
+    const applied = new Set(rows.map((r) => r.filename));
+    return expectedMigrations().filter((name) => !applied.has(name));
+  } finally {
+    await pool.end();
+  }
+}
+
+/**
+ * Apply all pending migrations. Idempotent. Holds a session advisory lock on
+ * one dedicated connection for the whole run, and records each file in the
+ * same transaction that applies it.
+ *
+ * Uses MIGRATION_DATABASE_URL when set (the migrator login, plan de testnet
+ * 1A), else DATABASE_URL. Throws on failure (caller decides whether to exit).
  */
 export async function runMigrations(): Promise<void> {
-  const databaseUrl = process.env.DATABASE_URL;
+  const databaseUrl = process.env.MIGRATION_DATABASE_URL || process.env.DATABASE_URL;
   if (!databaseUrl) {
     throw new Error('DATABASE_URL is not set — cannot run migrations.');
   }
 
-  const pool = new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 15_000 });
+  const pool = new Pool({ connectionString: databaseUrl, connectionTimeoutMillis: 15_000, max: 1 });
+  const client = await pool.connect();
 
   try {
-    await pool.query(
+    await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
+    await client.query(
       `CREATE TABLE IF NOT EXISTS schema_migrations (
          filename   TEXT PRIMARY KEY,
          applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -58,14 +96,15 @@ export async function runMigrations(): Promise<void> {
 
     let applied = 0;
     for (const file of orderedFiles()) {
-      const seen = await pool.query('SELECT 1 FROM schema_migrations WHERE filename = $1', [file.name]);
+      // Se lee con el candado tomado: otro runner que terminó mientras
+      // esperábamos ya dejó su registro.
+      const seen = await client.query('SELECT 1 FROM schema_migrations WHERE filename = $1', [file.name]);
       if (seen.rowCount && seen.rowCount > 0) {
         console.log(`⏭️  skip   ${file.name} (already applied)`);
         continue;
       }
 
       const sql = readFileSync(file.path, 'utf-8');
-      const client = await pool.connect();
       try {
         await client.query('BEGIN');
         await client.query(sql);
@@ -77,13 +116,13 @@ export async function runMigrations(): Promise<void> {
         await client.query('ROLLBACK');
         console.error(`❌ failed ${file.name}:`, err instanceof Error ? err.message : err);
         throw err;
-      } finally {
-        client.release();
       }
     }
 
     console.log(`🎉 Migrations complete (${applied} applied this run).`);
   } finally {
+    await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]).catch(() => undefined);
+    client.release();
     await pool.end();
   }
 }
