@@ -303,16 +303,11 @@ async function testStatus_didit_doesNotUseLevel1ForLevel2() {
   const userId = await seedUser();
   const token = makeToken(app, userId);
 
+  // C0: el nivel sale de la sesion aprobada del entorno, con su fecha.
   await db.execute(
-    `INSERT INTO kyc_didit_sessions (session_id, user_id, requested_level, status)
-     VALUES ($1, $2, 1, 'approved')`,
-    ['sess-approved-l1', userId],
-  );
-  await db.execute(
-    `UPDATE users
-     SET kyc_level = 1, kyc_provider = 'didit', kyc_level_verified_at = NOW()
-     WHERE id = $1`,
-    [userId],
+    `INSERT INTO kyc_didit_sessions (session_id, user_id, requested_level, status, environment, approved_at)
+     VALUES ($1, $2, 1, 'approved', 'sandbox', $3)`,
+    [`sess-approved-l1-${userId}`, userId, new Date().toISOString()],
   );
 
   const level1 = await app.inject({
@@ -375,6 +370,9 @@ async function testFullPath_startWebhookApproves() {
   const webhookBodyObj = {
     session_id: 'sess-full-path-1',
     status: 'Approved',
+    // C0: el entorno firmado tiene que coincidir con el del backend.
+    environment: 'sandbox',
+    created_at: Math.floor(Date.now() / 1000),
     vendor_data: userId,
     decision: { status: 'Approved', id_verifications: [{ status: 'Approved', warnings: [] }] },
   };
@@ -451,6 +449,7 @@ async function testWebhook_declinedDoesNotRaiseKycLevel() {
   const rawBody = JSON.stringify({
     session_id: 'sess-declined-1',
     status: 'Declined',
+    environment: 'sandbox',
     vendor_data: userId,
     decision: { status: 'Declined', liveness_checks: [{ status: 'Declined', warnings: [{ risk: 'LIVENESS_FAILED' }] }] },
   });

@@ -6,10 +6,15 @@ import { UpstreamError, NotFoundError, BadRequestError } from '../utils/errors.j
 import { createOnboardingUrl, getKycStatus } from '../services/etherfuse.service.js';
 import {
   createDiditSession,
+  currentDiditEnvironment,
+  diditEnrollmentOpen,
+  diditPayloadEnvironment,
+  diditRecordChangedAt,
   diditWorkflowIdForLevel,
   extractDiditDecisionReason,
   mapDiditStatus,
 } from '../services/didit.service.js';
+import { applyDiditDelivery, applyPendingDiditDeliveries } from '../services/diditDecision.service.js';
 import { verifyDiditWebhookSignatures } from '../lib/webhook-auth.js';
 import { CircuitOpenError, UpstreamTimeoutError } from '../lib/circuitBreaker.js';
 import { getEffectiveKycLevel } from '../services/kyc-gate.service.js';
@@ -132,6 +137,16 @@ async function startDiditKyc(request: any) {
     );
   }
 
+  // C0: cerrado mientras se drenan las sesiones del entorno anterior.
+  if (!diditEnrollmentOpen()) {
+    throw new UpstreamError(
+      'DIDIT_ENROLLMENT_CLOSED',
+      'La verificación de identidad está en mantenimiento. Intenta de nuevo más tarde.',
+      'DIDIT_ENROLLMENT_OPEN=false',
+      503,
+    );
+  }
+
   const userId = request.user.id;
   const level = request.query?.level === '2' ? 2 : 1;
 
@@ -158,13 +173,22 @@ async function startDiditKyc(request: any) {
     // Didit devuelve la misma sesion si la persona tiene una sin terminar en
     // ese workflow. Ya esta registrada: no se inserta dos veces. En una sola
     // sentencia, para que un doble toque simultaneo no choque con el UNIQUE.
-    await db.insertUnique(
-      `INSERT INTO kyc_didit_sessions (session_id, user_id, requested_level, status)
-       VALUES ($1, $2, $3, 'pending')
+    // C0: el entorno y el workflow se guardan explícitos, no por omisión.
+    const inserted = await db.insertUnique(
+      `INSERT INTO kyc_didit_sessions (session_id, user_id, requested_level, status, environment, workflow_id)
+       VALUES ($1, $2, $3, 'pending', $4, $5)
        RETURNING *`,
-      [session.sessionId, userId, level],
+      [session.sessionId, userId, level, currentDiditEnvironment(), workflowId],
       'session_id',
     );
+
+    // Un aviso que llegó antes que este INSERT quedó guardado; se aplica ahora.
+    // Solo cuando la fila es nueva: si ya existía, sus avisos ya se aplicaron.
+    if (inserted) {
+      await applyPendingDiditDeliveries(session.sessionId).catch((err: unknown) => {
+        request.log.error({ err, session_id: session.sessionId, category: 'kyc.didit' }, 'Didit: pending deliveries not applied');
+      });
+    }
 
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
     return { onboardingUrl: session.url, expiresAt };
@@ -217,15 +241,22 @@ async function getDiditStatus(request: any) {
   // rather than round-tripping to Didit on every poll. The requested level is
   // part of the lookup so an approved level-1 session can never unlock the
   // level-2 screen while proof of address is still missing.
+  //
+  // C0: solo sesiones del entorno actual. Una aprobación de sandbox no puede
+  // mostrarse como "aprobada" en live, y una aprobada pero vencida tampoco:
+  // el nivel vigente ya dijo arriba que no alcanza.
   const session = await db.getOne<DiditSessionRow>(
     `SELECT session_id, user_id, requested_level, status, decision_reason
      FROM kyc_didit_sessions
-     WHERE user_id = $1 AND requested_level = $2
+     WHERE user_id = $1 AND requested_level = $2 AND environment = $3
      ORDER BY created_at DESC LIMIT 1`,
-    [userId, requestedLevel],
+    [userId, requestedLevel, currentDiditEnvironment()],
   );
   if (!session) {
     return { status: 'not_started', level: requestedLevel };
+  }
+  if (session.status === 'approved') {
+    return { status: 'not_started', level: requestedLevel, expired: true };
   }
   return { status: session.status, rejectionReason: session.decision_reason, level: requestedLevel };
 }
@@ -299,65 +330,27 @@ export async function kycRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(200).send({ received: true });
       }
 
-      // KYC-1: la decision se ata a NUESTRA fila, no a lo que venga en el
-      // cuerpo. Antes se tomaban `user_id` y `level` de `vendor_data`, o sea
-      // del propio payload: quien lograra una firma valida podia subirle el
-      // nivel a cualquier usuario. Ahora el payload solo dice QUE sesion y
-      // CON QUE resultado; a quien y a que nivel lo dice la base.
-      const session = await db.getOne<DiditSessionRow & { requested_level: number }>(
-        `SELECT session_id, user_id, requested_level, status
-         FROM kyc_didit_sessions WHERE session_id = $1`,
-        [sessionId],
-      );
+      // KYC-1 y C0: la decision se ata a NUESTRA sesion y a NUESTRO entorno.
+      // El cuerpo solo dice que sesion, con que resultado y de que entorno
+      // viene; a quien, a que nivel y si cuenta lo dice la base. Ver
+      // diditDecision.service.ts.
+      const outcome = await applyDiditDelivery({
+        eventId: typeof json?.event_id === 'string' ? json.event_id : null,
+        sessionId,
+        payloadEnvironment: diditPayloadEnvironment(json),
+        status,
+        reason: extractDiditDecisionReason(json?.decision),
+        changedAt: diditRecordChangedAt(json),
+      });
 
-      if (!session) {
-        // Sesion desconocida: se ignora sin ruido y sin tocar a nadie.
-        request.log.warn({ session_id: sessionId, category: 'kyc.didit' }, 'Didit webhook: unknown session');
-        return reply.status(200).send({ received: true });
+      // Siempre 200: el aviso quedo registrado con su resultado, y un
+      // reintento de Didit no cambiaria nada.
+      const logFields = { session_id: sessionId, status, outcome, category: 'kyc.didit' };
+      if (outcome === 'environment_mismatch' || outcome === 'refused_downgrade') {
+        request.log.warn(logFields, 'Didit webhook not applied');
+      } else {
+        request.log.info(logFields, 'Didit webhook processed');
       }
-
-      // Entrega duplicada: no se reescribe nada. Sin esto, cada reintento del
-      // proveedor refrescaba `kyc_level_verified_at` y estiraba la vigencia.
-      if (session.status === status) {
-        request.log.info(
-          { session_id: sessionId, status, category: 'kyc.didit' },
-          'Didit webhook: duplicate delivery ignored',
-        );
-        return reply.status(200).send({ received: true });
-      }
-
-      // Una sesion ya resuelta no vuelve atras.
-      if (session.status === 'approved' && status !== 'approved') {
-        request.log.warn(
-          { session_id: sessionId, from: session.status, to: status, category: 'kyc.didit' },
-          'Didit webhook: refusing to undo an approved session',
-        );
-        return reply.status(200).send({ received: true });
-      }
-
-      const reason = extractDiditDecisionReason(json?.decision);
-
-      await db.execute(
-        `UPDATE kyc_didit_sessions SET status = $1, decision_reason = $2, updated_at = NOW() WHERE session_id = $3`,
-        [status, reason, sessionId],
-      );
-
-      if (status === 'approved') {
-        // Monotonico: una aprobacion de nivel inferior no degrada un nivel
-        // mayor ya vigente. El WHERE lo resuelve la base, sin leer-comparar-
-        // escribir, que es donde se colaria una carrera.
-        await db.execute(
-          `UPDATE users
-           SET kyc_level = $1, kyc_provider = 'didit', kyc_level_verified_at = NOW()
-           WHERE id = $2 AND (kyc_level IS NULL OR kyc_level < $1)`,
-          [session.requested_level, session.user_id],
-        );
-      }
-
-      request.log.info(
-        { session_id: sessionId, status, level: session.requested_level, category: 'kyc.didit' },
-        'Didit webhook processed',
-      );
       return reply.status(200).send({ received: true });
     });
   });

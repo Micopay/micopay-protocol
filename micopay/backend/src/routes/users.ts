@@ -12,6 +12,7 @@ import {
   verifyAndConsumeSep10Challenge,
 } from "../services/challenge.service.js";
 import { setProviderAvailability } from "../services/providerEnrollment.service.js";
+import { getEffectiveKycLevel } from "../services/kyc-gate.service.js";
 
 const authRateLimit = createRateLimiter({
   windowMs: config.authRateLimitWindowMs,
@@ -200,9 +201,13 @@ export async function userRoutes(app: FastifyInstance) {
         completed >= 50 ? 'Oro' : completed >= 10 ? 'Plata' : completed >= 1 ? 'Bronce' : 'Nuevo';
 
       request.log.info({ user_id: userId, category: 'auth' }, '[auth] Profile fetched');
+      // C0: la app muestra el nivel vigente, no la caché `users.kyc_level`.
+      const kycLevel = user ? await getEffectiveKycLevel(userId) : 0;
+
       return {
         user: {
           ...user,
+          kyc_level: kycLevel,
           trades_completed: completed,
           completion_rate: completionRate,
           reputation_tier: tier,

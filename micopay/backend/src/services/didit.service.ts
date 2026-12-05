@@ -29,6 +29,46 @@ function diditClient(path: string, init: RequestInit = {}): Promise<Response> {
   }, { idempotent: isIdempotentMethod(init.method) });
 }
 
+export type DiditEnvironment = "live" | "sandbox";
+
+/**
+ * C0: el entorno de la app de Didit que usa este backend. Solo las sesiones
+ * aprobadas de este entorno dan nivel. Fuera de producción, sin variable, es
+ * sandbox; en producción `validateConfig` exige declararlo.
+ */
+export function currentDiditEnvironment(): DiditEnvironment {
+  return process.env.DIDIT_ENVIRONMENT === "live" ? "live" : "sandbox";
+}
+
+/**
+ * Interruptor para el cambio de entorno: con `false`, nadie abre sesiones
+ * nuevas mientras se drenan las del entorno anterior. Los avisos de sesiones
+ * ya abiertas se siguen recibiendo.
+ */
+export function diditEnrollmentOpen(): boolean {
+  return process.env.DIDIT_ENROLLMENT_OPEN !== "false";
+}
+
+/** El entorno que declara el cuerpo firmado del aviso; null si no viene o es otro valor. */
+export function diditPayloadEnvironment(body: unknown): DiditEnvironment | null {
+  const env = (body as { environment?: unknown } | null)?.environment;
+  return env === "live" || env === "sandbox" ? env : null;
+}
+
+/**
+ * Cuándo cambió el registro en Didit, según el aviso (`created_at`, segundos
+ * Unix). Didit no manda una fecha de aprobación aparte, y `timestamp` es la
+ * hora de la entrega, que cambia en cada reintento. Si falta o viene del
+ * futuro, se usa `now`: nunca una fecha que estire la vigencia.
+ */
+export function diditRecordChangedAt(body: unknown, now: Date = new Date()): Date {
+  const raw = (body as { created_at?: unknown } | null)?.created_at;
+  const seconds = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+  if (!Number.isFinite(seconds) || seconds <= 0) return now;
+  const at = new Date(seconds * 1000);
+  return at.getTime() > now.getTime() ? now : at;
+}
+
 export interface CreateDiditSessionParams {
   /**
    * Identificador estable de la persona (nuestro user id). Didit lo usa para

@@ -22,6 +22,7 @@ const {
   getMonthlyVolumeCeiling,
 } = await import('../services/kyc-gate.service.js');
 const { KycMonthlyCapExceededError } = await import('../utils/errors.js');
+const { approveKycSession } = await import('./kycFixtures.js');
 
 async function seedUser(kycLevel: number): Promise<string> {
   const stellarAddress = `G${randomUUID().replace(/-/g, '').toUpperCase().slice(0, 55)}`;
@@ -32,6 +33,8 @@ async function seedUser(kycLevel: number): Promise<string> {
     [stellarAddress, `vol_${randomUUID().slice(0, 8)}`, kycLevel, new Date().toISOString()],
   );
   if (!user?.id) throw new Error('Failed to seed user');
+  // C0: el nivel sale de una sesion aprobada; la columna es solo cache.
+  if (kycLevel > 0) await approveKycSession(user.id, kycLevel);
   return user.id;
 }
 
