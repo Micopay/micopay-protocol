@@ -60,6 +60,9 @@ jobs:
         # candado que tiene la propia transacción: mejor fallar que colgarse.
         timeout-minutes: 5
         run: npm run test:staff-members
+      - name: Tests de /api/admin con Cloudflare Access (A4, PostgreSQL real) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:admin-console-auth
       - name: Tests del listener de eventos — BLOQUEANTE
         run: npm run test:event-listener
       - name: Tests del inventario por red — BLOQUEANTE

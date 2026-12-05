@@ -73,7 +73,8 @@
     "test:reconciliation": "cross-env SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/reconciliation.test.ts",
     "test:with-transaction": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/withTransaction.test.ts",
     "test:didit-cutover": "cross-env SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/diditLiveCutover.test.ts",
-    "test:staff-members": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/staffMembers.test.ts"
+    "test:staff-members": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/staffMembers.test.ts",
+    "test:admin-console-auth": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleAuth.test.ts"
   },
   "dependencies": {
     "@fastify/cors": "^8.5.0",

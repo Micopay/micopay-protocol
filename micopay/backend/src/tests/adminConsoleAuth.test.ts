@@ -1,0 +1,253 @@
+/**
+ * A4 · /api/admin con Cloudflare Access (Micopay/micopay-admin#5).
+ *
+ * Lo que fija este archivo:
+ * - Sin JWT, JWT de otra aplicación, vencido, con firma inválida, de otro
+ *   emisor o con otro algoritmo → 401.
+ * - Un usuario de la app con su token normal no entra, ni en Authorization
+ *   ni metido en la cabecera de Access.
+ * - Operador dado de baja → 403 en la siguiente petición, con el mismo token.
+ * - Si la consulta a staff_members falla, o no hay llaves/config → se niega.
+ * - Rotación: un `kid` nuevo hace que se vuelvan a pedir las llaves.
+ * - Cache-Control: no-store en todas las respuestas, errores incluidos.
+ *
+ * Corre con PostgreSQL real (staff_members) y llaves RSA de prueba; nunca
+ * habla con Cloudflare.
+ *
+ *   DATABASE_URL=postgres://... npm run test:admin-console-auth
+ */
+import { strictEqual, ok, deepStrictEqual } from 'assert';
+import {
+  createHmac,
+  generateKeyPairSync,
+  sign as cryptoSign,
+  type JsonWebKey,
+  type KeyObject,
+} from 'node:crypto';
+import Fastify from 'fastify';
+import db, { pool } from '../db/schema.js';
+import { addStaffMember, disableStaffMember } from '../services/staff.service.js';
+import { createAccessVerifier, type AccessVerifierOptions } from '../lib/cfAccess.js';
+import { adminConsoleRoutes, ACCESS_HEADER } from '../routes/adminConsole.js';
+
+const TEAM = 'https://micopay-test.cloudflareaccess.com';
+const AUD = 'aud-consola-micopay';
+const RUN = Date.now().toString(36);
+
+function rsaKey(kid: string) {
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = { ...(publicKey.export({ format: 'jwk' }) as JsonWebKey), kid, alg: 'RS256', use: 'sig' };
+  return { kid, privateKey, jwk };
+}
+
+const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const now = () => Math.floor(Date.now() / 1000);
+
+function signRs256(header: object, payload: object, key: KeyObject): string {
+  const data = `${b64(header)}.${b64(payload)}`;
+  return `${data}.${cryptoSign('sha256', Buffer.from(data), key).toString('base64url')}`;
+}
+
+function accessJwt(
+  k: { kid: string; privateKey: KeyObject },
+  sub: string,
+  over: Record<string, unknown> = {},
+): string {
+  const t = now();
+  return signRs256(
+    { alg: 'RS256', kid: k.kid, typ: 'JWT' },
+    { iss: TEAM, aud: [AUD], sub, email: `${sub}@micopay.com.mx`, iat: t, nbf: t, exp: t + 600, ...over },
+    k.privateKey,
+  );
+}
+
+const K1 = rsaKey('kid-1');
+const K2 = rsaKey('kid-2'); // la llave "rotada"
+const ATTACKER = rsaKey('kid-1'); // mismo kid, otra llave
+
+let published: JsonWebKey[] = [K1.jwk];
+let certsUp = true;
+let certsCalls = 0;
+
+async function buildApp(extra: Partial<AccessVerifierOptions> = {}) {
+  const app = Fastify({ logger: false });
+  const verifier = createAccessVerifier({
+    teamDomain: TEAM,
+    audience: AUD,
+    minRefreshMs: -1,
+    fetchJwks: async () => {
+      certsCalls++;
+      if (!certsUp) throw new Error('Cloudflare caído');
+      return { keys: published };
+    },
+    ...extra,
+  });
+  await app.register(adminConsoleRoutes, { prefix: '/api/admin', verifier });
+  await app.ready();
+  return app;
+}
+
+type App = Awaited<ReturnType<typeof buildApp>>;
+
+async function call(app: App, headers: Record<string, string> = {}, url = '/api/admin/me') {
+  const res = await app.inject({ method: 'GET', url, headers });
+  strictEqual(res.headers['cache-control'], 'no-store', `no-store en ${res.statusCode} ${url}`);
+  const body = res.body ? JSON.parse(res.body) : null;
+  if (res.statusCode >= 400) ok(typeof body?.message === 'string', 'error con { message }');
+  return { status: res.statusCode, body };
+}
+
+const asAccess = (jwt: string) => ({ [ACCESS_HEADER]: jwt });
+
+async function operador(tag: string) {
+  const subject = `sub-${tag}-${RUN}`;
+  const m = await addStaffMember({
+    issuer: TEAM,
+    subject,
+    name: `Operador ${tag}`,
+    email: `${tag}.${RUN}@micopay.com.mx`,
+    requestedBy: 'test A4',
+  });
+  return { ...m, subject };
+}
+
+async function main() {
+  if (!pool) throw new Error('Esta prueba necesita PostgreSQL real (DATABASE_URL).');
+  console.log('A4 · /api/admin con Cloudflare Access\n');
+  const app = await buildApp();
+  const activo = await operador('activo');
+
+  // ── Camino feliz ────────────────────────────────────────────────────────
+  {
+    const r = await call(app, asAccess(accessJwt(K1, activo.subject)));
+    strictEqual(r.status, 200);
+    deepStrictEqual(r.body, {
+      id: activo.id,
+      name: activo.name,
+      email: activo.email,
+      permissions: ['read', 'notes'],
+    });
+    console.log('  ✓ operador activo con JWT válido → 200 con Me');
+  }
+
+  // ── 401 ─────────────────────────────────────────────────────────────────
+  {
+    strictEqual((await call(app)).status, 401);
+    strictEqual((await call(app, asAccess(''))).status, 401);
+    strictEqual((await call(app, asAccess('no.es.jwt'))).status, 401);
+    console.log('  ✓ sin JWT (o basura) → 401');
+
+    const otraApp = accessJwt(K1, activo.subject, { aud: ['otra-aplicacion'] });
+    strictEqual((await call(app, asAccess(otraApp))).status, 401);
+    console.log('  ✓ JWT de otra aplicación (aud) → 401');
+
+    const vencido = accessJwt(K1, activo.subject, { iat: now() - 7200, nbf: now() - 7200, exp: now() - 300 });
+    strictEqual((await call(app, asAccess(vencido))).status, 401);
+    const futuro = accessJwt(K1, activo.subject, { nbf: now() + 600 });
+    strictEqual((await call(app, asAccess(futuro))).status, 401);
+    console.log('  ✓ JWT vencido o que todavía no vale → 401');
+
+    const falsificado = accessJwt(ATTACKER, activo.subject);
+    strictEqual((await call(app, asAccess(falsificado))).status, 401);
+    const valido = accessJwt(K1, activo.subject);
+    const [h, , s] = valido.split('.');
+    const payloadCambiado = b64({ iss: TEAM, aud: [AUD], sub: `otro-${RUN}`, exp: now() + 600 });
+    strictEqual((await call(app, asAccess(`${h}.${payloadCambiado}.${s}`))).status, 401);
+    console.log('  ✓ firma inválida (otra llave, o payload alterado) → 401');
+
+    const otroEmisor = accessJwt(K1, activo.subject, { iss: 'https://atacante.cloudflareaccess.com' });
+    strictEqual((await call(app, asAccess(otroEmisor))).status, 401);
+    const none = `${b64({ alg: 'none', kid: 'kid-1' })}.${b64({ iss: TEAM, aud: [AUD], sub: activo.subject, exp: now() + 600 })}.`;
+    strictEqual((await call(app, asAccess(none))).status, 401);
+    console.log('  ✓ otro emisor o alg none → 401');
+  }
+
+  // ── Token de la app ─────────────────────────────────────────────────────
+  {
+    // Así firma la app sus tokens: HS256 con su secreto (@fastify/jwt).
+    const hd = b64({ alg: 'HS256', typ: 'JWT' });
+    const pl = b64({ id: activo.id, iss: TEAM, aud: [AUD], sub: activo.subject, exp: now() + 600 });
+    const appToken = `${hd}.${pl}.${createHmac('sha256', 'secreto-de-la-app').update(`${hd}.${pl}`).digest('base64url')}`;
+    strictEqual((await call(app, { authorization: `Bearer ${appToken}` })).status, 401);
+    strictEqual((await call(app, asAccess(appToken))).status, 401);
+    // Ni con un JWT de Access válido sirve de algo mandar además el de la app:
+    // la identidad sale solo de Access.
+    const desconocido = accessJwt(K1, `no-operador-${RUN}`);
+    strictEqual(
+      (await call(app, { ...asAccess(desconocido), authorization: `Bearer ${appToken}` })).status,
+      403,
+    );
+    console.log('  ✓ el token normal de la app no entra (ni en Authorization ni en la cabecera de Access)');
+  }
+
+  // ── 403 ─────────────────────────────────────────────────────────────────
+  {
+    const sinRegistro = accessJwt(K1, `no-operador-${RUN}`);
+    strictEqual((await call(app, asAccess(sinRegistro))).status, 403);
+    console.log('  ✓ identidad válida que no es operador → 403');
+
+    const baja = await operador('baja');
+    const token = accessJwt(K1, baja.subject);
+    strictEqual((await call(app, asAccess(token))).status, 200, 'antes de la baja entra');
+    await disableStaffMember({ email: baja.email, requestedBy: 'test A4' });
+    strictEqual((await call(app, asAccess(token))).status, 403, 'después de la baja, mismo token → 403');
+    console.log('  ✓ operador dado de baja → 403 en la siguiente petición, con el mismo token');
+  }
+
+  // ── Fallos de infraestructura: se niega ─────────────────────────────────
+  {
+    const token = accessJwt(K1, activo.subject);
+    await db.execute('ALTER TABLE staff_members RENAME TO staff_members_a4_tmp');
+    try {
+      strictEqual((await call(app, asAccess(token))).status, 503);
+    } finally {
+      await db.execute('ALTER TABLE staff_members_a4_tmp RENAME TO staff_members');
+    }
+    strictEqual((await call(app, asAccess(token))).status, 200, 'vuelve cuando vuelve la base');
+    console.log('  ✓ si la consulta a staff_members falla → se niega (503), no se deja pasar');
+
+    const sinConfig = await buildApp({ teamDomain: '', audience: '' });
+    strictEqual((await call(sinConfig, asAccess(token))).status, 503);
+    await sinConfig.close();
+
+    certsUp = false;
+    const sinLlaves = await buildApp();
+    strictEqual((await call(sinLlaves, asAccess(token))).status, 503);
+    await sinLlaves.close();
+    certsUp = true;
+    console.log('  ✓ sin CF_ACCESS_* o sin llaves de Cloudflare → se niega (503)');
+  }
+
+  // ── Rotación de llaves ──────────────────────────────────────────────────
+  {
+    const antes = certsCalls;
+    const conNueva = accessJwt(K2, activo.subject);
+    strictEqual((await call(app, asAccess(conNueva))).status, 401, 'kid-2 aún no publicado');
+    published = [K1.jwk, K2.jwk];
+    strictEqual((await call(app, asAccess(conNueva))).status, 200, 'tras rotar, kid-2 entra');
+    ok(certsCalls > antes, 'volvió a pedir las llaves');
+    published = [K2.jwk];
+    const fresh = await buildApp();
+    strictEqual((await call(fresh, asAccess(accessJwt(K1, activo.subject)))).status, 401, 'kid-1 retirada ya no entra');
+    await fresh.close();
+    console.log('  ✓ rotación: un kid nuevo vuelve a pedir las llaves; una llave retirada deja de valer');
+    published = [K1.jwk];
+  }
+
+  // ── Rutas desconocidas ──────────────────────────────────────────────────
+  {
+    strictEqual((await call(app, {}, '/api/admin/no-existe')).status, 401, 'sin JWT ni se confirma la ruta');
+    strictEqual((await call(app, asAccess(accessJwt(K1, activo.subject)), '/api/admin/no-existe')).status, 404);
+    console.log('  ✓ ruta inexistente: 401 sin identidad, 404 con ella (siempre no-store)');
+  }
+
+  await app.close();
+  console.log('\nAll A4 admin console auth tests passed.\n');
+  await pool.end();
+}
+
+main().catch(async (err) => {
+  console.error(err);
+  await pool?.end().catch(() => {});
+  process.exit(1);
+});

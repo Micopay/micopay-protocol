@@ -12,6 +12,7 @@ import { stellarRoutes } from './routes/stellar.js';
 import { defiRoutes } from './routes/defi.js';
 import { merchantRoutes } from './routes/merchants.js';
 import { adminRoutes } from './routes/admin.js';
+import { adminConsoleRoutes } from './routes/adminConsole.js';
 import { tradeSafetyRoutes } from './routes/trade-safety.js';
 import { rateRoutes } from './routes/rate.js';
 import { kycRoutes } from './routes/kyc.js';
@@ -269,6 +270,8 @@ app.register(defiRoutes, { prefix: '' });
 app.register(merchantRoutes, { prefix: '' });
 app.register(tradeSafetyRoutes, { prefix: '' });
 app.register(adminRoutes, { prefix: '' });
+// Consola de administración (A4): Cloudflare Access + staff_members, aparte de /admin.
+app.register(adminConsoleRoutes, { prefix: '/api/admin' });
 app.register(rateRoutes, { prefix: '' });
 app.register(kycRoutes, { prefix: '' });
 app.register(rampRoutes, { prefix: '' });
