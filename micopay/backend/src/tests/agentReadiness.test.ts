@@ -52,6 +52,24 @@ function testNoUsdcTrustline() {
   const wrongIssuer = evaluateAgentReadiness(base({ horizon: account('20', [usdc('100', { asset_issuer: OTHER_ISSUER })]) }));
   strictEqual(wrongIssuer.perFlow.deposit.reason, 'Falta activar USDC', 'A USDC of another issuer does not count');
   console.log('  ✓ sin trustline de USDC (y USDC de otro emisor)');
+
+  // Sin emisor configurado, una trustline de cualquier emisor no prueba nada.
+  const noIssuer = evaluateAgentReadiness(base({
+    asset: { code: 'USDC', issuer: null },
+    horizon: account('20', [usdc('100', { asset_issuer: OTHER_ISSUER })]),
+  }));
+  strictEqual(noIssuer.verdict, 'unverifiable', 'Without issuer the trustline cannot be verified');
+  strictEqual(noIssuer.perFlow.cashout.verdict, 'unverifiable');
+  strictEqual(noIssuer.perFlow.deposit.verdict, 'unverifiable');
+  strictEqual(noIssuer.checks.find((c) => c.key === 'trustline')?.ok, null);
+  strictEqual(noIssuer.action, null);
+  const noIssuerBanned = evaluateAgentReadiness(base({
+    asset: { code: 'USDC', issuer: null },
+    account: { ...ACTIVE, banned: true },
+    horizon: account('20', [usdc('100')]),
+  }));
+  strictEqual(noIssuerBanned.verdict, 'blocked', 'A blocked account stays blocked');
+  console.log('  ✓ sin emisor del activo → no verificable');
 }
 
 function testNoXlm() {
