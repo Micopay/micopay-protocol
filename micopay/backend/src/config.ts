@@ -286,6 +286,11 @@ export const config = {
 
   // Demo data seeding (B-4): only seed when explicitly enabled
   seedDemoData: process.env.SEED_DEMO_DATA === 'true',
+  // Plan de testnet 1A: con `false` las migraciones corren solo en la tarea
+  // aparte (`node dist/db/migrate.js`) y el backend no sirve si a la base le
+  // falta alguna migración de su imagen. Por omisión siguen corriendo al
+  // arrancar, como antes.
+  migrateOnBoot: process.env.MIGRATE_ON_BOOT !== 'false',
 
   // DB fallback (B-3): the ephemeral in-memory store is an explicit opt-in only;
   // in production a missing PostgreSQL connection is fatal unless this is set.
