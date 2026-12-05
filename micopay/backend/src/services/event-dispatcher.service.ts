@@ -28,7 +28,7 @@ export interface RawContractEvent {
 
 /** Parsed, XDR-free representation of a known escrow event. */
 export interface ParsedEscrowEvent {
-  type: 'locked' | 'released' | 'refunded' | 'declined';
+  type: 'locked' | 'released' | 'refunded' | 'declined' | 'reported';
   /** Contrato que emitio el evento: la identidad es contrato + trade_id. */
   contractId: string;
   /** 64-char hex of the contract's trade_id (sha256 of secret_hash). */
@@ -39,6 +39,8 @@ export interface ParsedEscrowEvent {
   ledger: number;
   /** Solo en `locked`: lo que el contrato bloqueo, para compararlo con la fila. */
   lock?: { seller: string; buyer: string; amount: bigint; timeoutLedger?: number };
+  /** Solo en `reported`: constancia de efectivo del comprador y hasta qué ledger protege. */
+  report?: { buyer: string; protectedUntilLedger: number };
 }
 
 // ── Parsing ───────────────────────────────────────────────────────────────
@@ -51,6 +53,8 @@ export interface ParsedEscrowEvent {
  *   released → topic[0] = Symbol("released"), value = (trade_id, seller, buyer)
  *   refunded → topic[0] = Symbol("refunded"), value = (trade_id, seller)
  *   declined → topic[0] = Symbol("declined"), value = (trade_id, seller)
+ *   reported → topic[0] = Symbol("reported"), value = (trade_id, buyer, until)
+ *              (constancia de efectivo; solo el escrow XLM de mainnet)
  *
  * `scValToNative` is injected so this function is pure and unit-testable.
  *
@@ -72,12 +76,16 @@ export function parseEscrowEvent(
     return null;
   }
 
-  if (eventType !== 'locked' && eventType !== 'released' && eventType !== 'refunded' && eventType !== 'declined') {
+  if (
+    eventType !== 'locked' && eventType !== 'released' && eventType !== 'refunded'
+    && eventType !== 'declined' && eventType !== 'reported'
+  ) {
     return null;
   }
 
   let tradeIdBytes: Buffer;
   let lock: ParsedEscrowEvent['lock'];
+  let report: ParsedEscrowEvent['report'];
   try {
     const values = scValToNative(event.value) as unknown[];
     const raw = values[0];
@@ -88,6 +96,10 @@ export function parseEscrowEvent(
       if (values.length < 4) return null;
       lock = { seller: String(values[1]), buyer: String(values[2]), amount: BigInt(values[3] as bigint) };
       if (values.length >= 5) lock.timeoutLedger = Number(values[4]);
+    }
+    if (eventType === 'reported') {
+      if (values.length < 3) return null;
+      report = { buyer: String(values[1]), protectedUntilLedger: Number(values[2]) };
     }
   } catch {
     return null;
@@ -101,6 +113,7 @@ export function parseEscrowEvent(
     txHash: event.txHash,
     ledger: event.ledger,
     ...(lock ? { lock } : {}),
+    ...(report ? { report } : {}),
   };
 }
 
@@ -133,6 +146,8 @@ const SETTLED_STATES = new Set(['completed', 'refunded']);
  *               Also from `cancelled`: that is where refunds usually happen.
  * - locked    → confirma un lock que la ruta HTTP no alcanzo a registrar
  *               (WP2, N1), solo si seller, buyer y monto coinciden.
+ * - reported  → no cambia la operacion: la constancia no liquida nada. Se
+ *               reconoce para que no se descarte; guardarla es de B4.
  */
 export async function applyEscrowEvent(parsed: ParsedEscrowEvent): Promise<void> {
   if (parsed.type === 'released') {
@@ -347,7 +362,9 @@ async function handleRefunded(ev: ParsedEscrowEvent): Promise<void> {
     metadata: {
       source: 'soroban_event',
       contract_id: ev.contractId,
-      settlement: ev.type,
+      // Mismo valor que escribe el decline HTTP: la pantalla de la operacion
+      // (refund_kind) y las metricas del agente buscan 'decline'.
+      settlement: ev.type === 'declined' ? 'decline' : ev.type,
       event_id: ev.eventId,
       refund_tx_hash: ev.txHash,
       ledger: ev.ledger,

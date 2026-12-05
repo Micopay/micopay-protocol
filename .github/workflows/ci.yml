@@ -23,6 +23,24 @@ jobs:
     defaults:
       run:
         working-directory: micopay/backend
+    # A1: las pruebas de transacciones necesitan PostgreSQL real; el store en
+    # memoria no tiene transacciones y una prueba ahí pasaría en falso.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: micopay
+          POSTGRES_PASSWORD: micopay
+          POSTGRES_DB: micopay_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U micopay -d micopay_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://micopay:micopay@localhost:5432/micopay_ci
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -33,6 +51,14 @@ jobs:
       - run: npm ci
       - name: Build (tsc) — BLOQUEANTE
         run: npm run build
+      - name: Migraciones contra PostgreSQL — BLOQUEANTE
+        run: npm run migrate
+      - name: Tests de withTransaction (A1, PostgreSQL real) — BLOQUEANTE
+        run: npm run test:with-transaction
+      - name: Tests del listener de eventos — BLOQUEANTE
+        run: npm run test:event-listener
+      - name: Tests del inventario por red — BLOQUEANTE
+        run: npm run test:trades-network-inventory
       - name: Tests de preparación de agentes — BLOQUEANTE
         run: npm run test:agent-readiness
 
