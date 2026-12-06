@@ -22,6 +22,7 @@ const mem: Record<string, any[]> = {
   device_keys: [],
   sign_requests: [],
   trade_claim_tokens: [],
+  nirium_receipts: [],
 };
 
 function memNow() {
