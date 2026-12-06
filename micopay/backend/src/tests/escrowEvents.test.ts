@@ -168,6 +168,39 @@ async function testFailureRollsBackEffectAndEvent() {
   console.log('  ✓ si guardar el evento falla, el efecto se deshace');
 }
 
+async function testConcurrentSameEventIsDuplicate() {
+  if (!pool) {
+    console.log('  - mismo evento a la vez: se salta sin PostgreSQL');
+    return;
+  }
+  const ctid = hex();
+  const trade = await makeTrade('revealing', ctid);
+  const e = ev('released', ctid);
+  // Se bloquea la operacion para que las cuatro pasen el chequeo de duplicado
+  // antes de que alguna guarde el evento: asi chocan de verdad en la llave unica.
+  const holder = await pool.connect();
+  let results: string[];
+  try {
+    await holder.query('BEGIN');
+    await holder.query('SELECT id FROM trades WHERE id = $1 FOR UPDATE', [trade.id]);
+    const running = Promise.all(Array.from({ length: 4 }, () => recordAndApplyEscrowEvent(e, NET)));
+    await new Promise((r) => setTimeout(r, 500));
+    const waiting = await holder.query(
+      `SELECT count(*)::int AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()`);
+    strictEqual(waiting.rows[0].n, 4, 'All four wait on the trade');
+    await holder.query('COMMIT');
+    results = await running;
+  } finally {
+    holder.release();
+  }
+  strictEqual(results.filter((r) => r === 'applied').length, 1, `One applies: ${results}`);
+  strictEqual(results.filter((r) => r === 'duplicate').length, 3, 'The rest are duplicates, not errors');
+  strictEqual((await eventsFor(e.eventId)).length, 1);
+  strictEqual(await statusOf(trade.id), 'completed');
+  strictEqual(await auditCount(trade.id), 1, 'Applied once');
+  console.log('  ✓ el mismo evento a la vez: uno aplica, los demás son duplicado');
+}
+
 async function testEventsAreAppendOnly() {
   if (!pool) {
     console.log('  - solo inserción: se salta sin PostgreSQL');
@@ -275,6 +308,7 @@ async function main() {
   await testLockedWithoutTimeoutDefersTheChainRead();
   await testSameEventTwiceIsDuplicate();
   await testFailureRollsBackEffectAndEvent();
+  await testConcurrentSameEventIsDuplicate();
   await testEventsAreAppendOnly();
   await testListenerRestartNeitherDuplicatesNorLoses();
   await testCoverage();

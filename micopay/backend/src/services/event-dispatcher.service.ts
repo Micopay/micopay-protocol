@@ -205,7 +205,7 @@ export async function recordAndApplyEscrowEvent(
   parsed: ParsedEscrowEvent,
   network: EventNetwork,
 ): Promise<'applied' | 'duplicate'> {
-  const afterCommit: Array<() => Promise<void>> = [];
+  let afterCommit: Array<() => Promise<void>> = [];
   const result = await db.withTransaction(async (tx) => {
     const seen = await tx.getOne(
       'SELECT id FROM escrow_events WHERE network = $1 AND contract_id = $2 AND event_id = $3',
@@ -221,7 +221,7 @@ export async function recordAndApplyEscrowEvent(
         ? { buyer: parsed.report.buyer, protected_until_ledger: parsed.report.protectedUntilLedger }
         : {};
     // Si dos ciclos llegan a la vez, la llave unica hace fallar a uno y su
-    // transaccion entera se deshace; al reintentar ve el evento y no lo aplica.
+    // transaccion entera se deshace; abajo se reporta como duplicado.
     await tx.execute(
       `INSERT INTO escrow_events
          (network, contract_id, event_id, type, contract_trade_id, trade_id, ledger, tx_hash, payload)
@@ -230,6 +230,17 @@ export async function recordAndApplyEscrowEvent(
         tradeId, parsed.ledger, parsed.txHash, JSON.stringify(payload)],
     );
     return 'applied' as const;
+  }).catch(async (err: unknown) => {
+    // Otra tarea guardo el mismo evento mientras tanto: lo suyo ya quedo
+    // aplicado y lo nuestro se deshizo. Cualquier otro error sigue su curso.
+    if ((err as { code?: string })?.code !== '23505') throw err;
+    const saved = await db.getOne(
+      'SELECT id FROM escrow_events WHERE network = $1 AND contract_id = $2 AND event_id = $3',
+      [network, parsed.contractId, parsed.eventId],
+    );
+    if (!saved) throw err;
+    afterCommit = [];
+    return 'duplicate' as const;
   });
   // Ya guardado: ahora si, lo que sale de la base. Un fallo aqui no deshace
   // nada ni hace reintentar el evento.
