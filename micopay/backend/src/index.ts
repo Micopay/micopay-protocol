@@ -28,7 +28,7 @@ import fastifyStatic from '@fastify/static';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerRequestId, toSupportCode } from './middleware/requestId.middleware.js';
-import { createProductionListener } from './services/event-listener.service.js';
+import { createProductionListener, declineContractsNotListened } from './services/event-listener.service.js';
 import type { EscrowEventListener } from './services/event-listener.service.js';
 import { sweepPendingRefunds } from './services/trade.service.js';
 import { resolveSubmittedLocks } from './services/lockAttempt.service.js';
@@ -561,6 +561,15 @@ async function startEventListener(): Promise<void> {
       '[event-listener] Skipped (disabled, mock mode, or no contract ID configured)',
     );
     return;
+  }
+
+  // B4: un contrato con `decline` sin listener dejaria sus rechazos sin ver.
+  const unheard = declineContractsNotListened(contractIds, config.escrowDeclineContractIds);
+  if (unheard.length > 0) {
+    app.log.error(
+      { contract_ids: unheard, listened: contractIds, category: 'event-listener' },
+      '[event-listener] ESCROW_DECLINE_CONTRACT_IDS has contracts without a listener',
+    );
   }
 
   try {

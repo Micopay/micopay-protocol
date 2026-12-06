@@ -1,5 +1,6 @@
 import pino from 'pino';
-import db from '../db/schema.js';
+import db, { type TxClient } from '../db/schema.js';
+import { config } from '../config.js';
 import { insertTradeAuditEvent } from '../db/audit-log.model.js';
 import { escrowContractForTrade } from './escrowContract.js';
 import { markLockConfirmed } from './lockAttempt.service.js';
@@ -121,6 +122,16 @@ export function parseEscrowEvent(
 
 const ACTOR_SYSTEM = 'system:event-listener';
 
+/** Lo que usan los handlers: `db` o el cliente de una transaccion. */
+type Q = Pick<TxClient, 'getOne' | 'getMany' | 'execute'>;
+
+export type EventNetwork = 'public' | 'testnet';
+
+/** Red del proceso, con los valores de `micopay_network`. */
+export function processNetwork(): EventNetwork {
+  return config.stellarNetwork === 'TESTNET' ? 'testnet' : 'public';
+}
+
 /**
  * Estados en los que el escrow YA se liquido: los fondos salieron del contrato.
  *
@@ -147,34 +158,73 @@ const SETTLED_STATES = new Set(['completed', 'refunded']);
  * - locked    → confirma un lock que la ruta HTTP no alcanzo a registrar
  *               (WP2, N1), solo si seller, buyer y monto coinciden.
  * - reported  → no cambia la operacion: la constancia no liquida nada. Se
- *               reconoce para que no se descarte; guardarla es de B4.
+ *               guarda en `escrow_events` (B4).
+ *
+ * Devuelve la operacion de MicoPay que corresponde al evento, o null.
  */
-export async function applyEscrowEvent(parsed: ParsedEscrowEvent): Promise<void> {
-  if (parsed.type === 'released') {
-    await handleReleased(parsed);
-  } else if (parsed.type === 'refunded' || parsed.type === 'declined') {
-    await handleRefunded(parsed);
-  } else if (parsed.type === 'locked') {
-    await handleLocked(parsed);
-  }
+export async function applyEscrowEvent(parsed: ParsedEscrowEvent, q: Q = db): Promise<string | null> {
+  if (parsed.type === 'released') return handleReleased(parsed, q);
+  if (parsed.type === 'refunded' || parsed.type === 'declined') return handleRefunded(parsed, q);
+  if (parsed.type === 'locked') return handleLocked(parsed, q);
+  return (await findTradeForEvent(parsed, q))?.id ?? null;
 }
 
 // ── Full pipeline ─────────────────────────────────────────────────────────
 
 /**
- * Parse a raw RPC event and apply the resulting DB mutation.
+ * Parse a raw RPC event, guarda el evento y aplica su efecto.
  * Called by EscrowEventListener for each deduplicated event.
+ *
+ * B4: el evento se guarda en `escrow_events` en la MISMA transaccion que
+ * aplica su efecto, aunque la operacion ya estuviera actualizada. Si el evento
+ * ya estaba guardado (reinicio despues del COMMIT y antes de la marca del
+ * listener), no se vuelve a aplicar: 'duplicate'.
  */
-export async function dispatchEscrowEvent(event: RawContractEvent): Promise<void> {
+export async function dispatchEscrowEvent(
+  event: RawContractEvent,
+  network: EventNetwork = processNetwork(),
+): Promise<'applied' | 'duplicate' | 'skipped'> {
   const { scValToNative } = await import('@stellar/stellar-sdk');
 
   const parsed = parseEscrowEvent(event, scValToNative);
   if (!parsed) {
     logger.debug({ event_id: event.id }, '[dispatcher] Unknown or malformed event — skipped');
-    return;
+    return 'skipped';
   }
 
-  await applyEscrowEvent(parsed);
+  return recordAndApplyEscrowEvent(parsed, network);
+}
+
+/** Guarda el evento y aplica su efecto, todo o nada. */
+export async function recordAndApplyEscrowEvent(
+  parsed: ParsedEscrowEvent,
+  network: EventNetwork,
+): Promise<'applied' | 'duplicate'> {
+  return db.withTransaction(async (tx) => {
+    const seen = await tx.getOne(
+      'SELECT id FROM escrow_events WHERE network = $1 AND contract_id = $2 AND event_id = $3',
+      [network, parsed.contractId, parsed.eventId],
+    );
+    if (seen) return 'duplicate';
+
+    const tradeId = await applyEscrowEvent(parsed, tx);
+    const payload = parsed.lock
+      ? { seller: parsed.lock.seller, buyer: parsed.lock.buyer, amount: String(parsed.lock.amount),
+          timeout_ledger: parsed.lock.timeoutLedger ?? null }
+      : parsed.report
+        ? { buyer: parsed.report.buyer, protected_until_ledger: parsed.report.protectedUntilLedger }
+        : {};
+    // Si dos ciclos llegan a la vez, la llave unica hace fallar a uno y su
+    // transaccion entera se deshace; al reintentar ve el evento y no lo aplica.
+    await tx.execute(
+      `INSERT INTO escrow_events
+         (network, contract_id, event_id, type, contract_trade_id, trade_id, ledger, tx_hash, payload)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [network, parsed.contractId, parsed.eventId, parsed.type, parsed.contractTradeIdHex,
+        tradeId, parsed.ledger, parsed.txHash, JSON.stringify(payload)],
+    );
+    return 'applied';
+  });
 }
 
 // ── Handlers ──────────────────────────────────────────────────────────────
@@ -188,8 +238,8 @@ export async function dispatchEscrowEvent(event: RawContractEvent): Promise<void
  * legacy sin `escrow_contract_id`). Si dos filas del mismo contrato tienen el
  * mismo trade_id no se adivina: se registra y no se toca ninguna.
  */
-async function findTradeForEvent(ev: ParsedEscrowEvent): Promise<{ id: string; status: string } | null> {
-  const candidates = await db.getMany<{
+async function findTradeForEvent(ev: ParsedEscrowEvent, q: Q = db): Promise<{ id: string; status: string } | null> {
+  const candidates = await q.getMany<{
     id: string; status: string; escrow_contract_id: string | null; asset_code: string | null;
   }>(
     'SELECT id, status, escrow_contract_id, asset_code FROM trades WHERE contract_trade_id = $1',
@@ -227,22 +277,22 @@ async function findTradeForEvent(ev: ParsedEscrowEvent): Promise<{ id: string; s
  * solo si lo bloqueado es exactamente lo pactado: cualquier diferencia se
  * registra y no se aplica.
  */
-async function handleLocked(ev: ParsedEscrowEvent): Promise<void> {
-  const found = await findTradeForEvent(ev);
-  if (!found || !ev.lock) return;
+async function handleLocked(ev: ParsedEscrowEvent, q: Q): Promise<string | null> {
+  const found = await findTradeForEvent(ev, q);
+  if (!found || !ev.lock) return found?.id ?? null;
 
-  const trade = await db.getOne<{
+  const trade = await q.getOne<{
     id: string; status: string; lock_tx_hash: string | null; amount_stroops: string;
     seller_id: string; buyer_id: string;
   }>(
     'SELECT id, status, lock_tx_hash, amount_stroops, seller_id, buyer_id FROM trades WHERE id = $1',
     [found.id],
   );
-  if (!trade || trade.lock_tx_hash) return; // ya registrado
-  if (trade.status !== 'pending' && trade.status !== 'cancelled') return;
+  if (!trade || trade.lock_tx_hash) return found.id; // ya registrado
+  if (trade.status !== 'pending' && trade.status !== 'cancelled') return found.id;
 
-  const seller = await db.getOne<{ stellar_address: string }>('SELECT stellar_address FROM users WHERE id = $1', [trade.seller_id]);
-  const buyer = await db.getOne<{ stellar_address: string }>('SELECT stellar_address FROM users WHERE id = $1', [trade.buyer_id]);
+  const seller = await q.getOne<{ stellar_address: string }>('SELECT stellar_address FROM users WHERE id = $1', [trade.seller_id]);
+  const buyer = await q.getOne<{ stellar_address: string }>('SELECT stellar_address FROM users WHERE id = $1', [trade.buyer_id]);
   const matches = ev.lock.seller === seller?.stellar_address
     && ev.lock.buyer === buyer?.stellar_address
     && ev.lock.amount === BigInt(trade.amount_stroops);
@@ -255,7 +305,7 @@ async function handleLocked(ev: ParsedEscrowEvent): Promise<void> {
       },
       '[dispatcher] locked event does not match the trade — not applied',
     );
-    return;
+    return found.id;
   }
 
   const result = await markLockConfirmed({
@@ -266,15 +316,17 @@ async function handleLocked(ev: ParsedEscrowEvent): Promise<void> {
     // El ledger del evento como referencia: si el listener va atrasado, la
     // estimacion sale tarde, nunca temprano.
     fundsTimeout: ev.lock.timeoutLedger != null ? { timeoutLedger: ev.lock.timeoutLedger, latestLedger: ev.ledger } : undefined,
+    ...(q === db ? {} : { client: q as TxClient }),
   });
   logger.info(
     { trade_id: trade.id, result, ledger: ev.ledger, tx_hash: ev.txHash, category: 'event-dispatcher' },
     '[dispatcher] Lock confirmed via on-chain locked event',
   );
+  return trade.id;
 }
 
-async function handleReleased(ev: ParsedEscrowEvent): Promise<void> {
-  const trade = await findTradeForEvent(ev);
+async function handleReleased(ev: ParsedEscrowEvent, q: Q): Promise<string | null> {
+  const trade = await findTradeForEvent(ev, q);
 
   if (!trade) {
     // Expected when the on-chain release was performed by a different environment or
@@ -283,15 +335,15 @@ async function handleReleased(ev: ParsedEscrowEvent): Promise<void> {
       { contract_trade_id: ev.contractTradeIdHex, ledger: ev.ledger, category: 'event-dispatcher' },
       '[dispatcher] released event for untracked trade — skipped',
     );
-    return;
+    return null;
   }
 
   if (SETTLED_STATES.has(trade.status)) {
     // Idempotent: already settled — no mutation required.
-    return;
+    return trade.id;
   }
 
-  await db.execute(
+  await q.execute(
     `UPDATE trades
         SET status       = 'completed',
             release_tx_hash = $2,
@@ -315,34 +367,35 @@ async function handleReleased(ev: ParsedEscrowEvent): Promise<void> {
       release_tx_hash: ev.txHash,
       ledger: ev.ledger,
     },
-  });
+  }, q);
 
   logger.info(
     { trade_id: trade.id, ledger: ev.ledger, tx_hash: ev.txHash, category: 'event-dispatcher' },
     '[dispatcher] Trade completed via on-chain released event',
   );
+  return trade.id;
 }
 
-async function handleRefunded(ev: ParsedEscrowEvent): Promise<void> {
-  const trade = await findTradeForEvent(ev);
+async function handleRefunded(ev: ParsedEscrowEvent, q: Q): Promise<string | null> {
+  const trade = await findTradeForEvent(ev, q);
 
   if (!trade) {
     logger.info(
       { contract_trade_id: ev.contractTradeIdHex, ledger: ev.ledger, category: 'event-dispatcher' },
       '[dispatcher] refunded event for untracked trade — skipped',
     );
-    return;
+    return null;
   }
 
   if (SETTLED_STATES.has(trade.status)) {
-    return;
+    return trade.id;
   }
 
   // Antes pasaba a `cancelled` sin guardar el hash: la fila quedaba con
   // `lock_tx_hash` y sin liquidacion, exactamente lo que la app lee como "en
   // garantia", con el dinero ya devuelto. Ahora queda como lo deja el refund
   // HTTP (`executeRefundOnChain`): `refunded` y el hash en `release_tx_hash`.
-  await db.execute(
+  await q.execute(
     `UPDATE trades
         SET status          = 'refunded',
             release_tx_hash = $2,
@@ -369,10 +422,11 @@ async function handleRefunded(ev: ParsedEscrowEvent): Promise<void> {
       refund_tx_hash: ev.txHash,
       ledger: ev.ledger,
     },
-  });
+  }, q);
 
   logger.info(
     { trade_id: trade.id, ledger: ev.ledger, tx_hash: ev.txHash, category: 'event-dispatcher' },
     `[dispatcher] Trade refunded via on-chain ${ev.type} event`,
   );
+  return trade.id;
 }

@@ -49,3 +49,67 @@ export async function setEventCursor(contractId: string, ledger: number): Promis
     );
   }
 }
+
+// ── B4: cobertura del listener ────────────────────────────────────────────
+//
+// Un tramo de `escrow_coverage` dice que el listener leyo completos los
+// ledgers `from_ledger + 1 .. to_ledger` de ese contrato. Fuera de los tramos
+// no estabamos escuchando, asi que la ausencia de eventos no prueba nada.
+
+export type CoverageNetwork = 'public' | 'testnet';
+
+interface CoverageRow { id: string | number; from_ledger: number | string; to_ledger: number | string }
+
+async function latestCoverage(network: CoverageNetwork, contractId: string): Promise<CoverageRow | null> {
+  return db.getOne<CoverageRow>(
+    `SELECT id, from_ledger, to_ledger FROM escrow_coverage
+      WHERE network = $1 AND contract_id = $2
+      ORDER BY from_ledger DESC LIMIT 1`,
+    [network, contractId],
+  );
+}
+
+/** Abre un tramo nuevo desde `fromLedger` (primer arranque o despues de un hueco). */
+export async function openEscrowCoverage(
+  network: CoverageNetwork,
+  contractId: string,
+  fromLedger: number,
+  openedBy: 'bootstrap' | 'resume' | 'gap',
+): Promise<void> {
+  const last = await latestCoverage(network, contractId);
+  // Un tramo que ya empieza ahi (reintento) no se duplica.
+  if (last && Number(last.from_ledger) === fromLedger) return;
+  await db.execute(
+    `INSERT INTO escrow_coverage (network, contract_id, from_ledger, to_ledger, opened_by)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [network, contractId, fromLedger, fromLedger, openedBy],
+  );
+}
+
+/**
+ * Alarga el ultimo tramo hasta `toLedger` (el cursor recien guardado). Si no
+ * hay tramo (cursor anterior a B4), abre uno desde `resumeFrom`: lo anterior
+ * no se guardo en `escrow_events`, asi que no cuenta como cubierto.
+ */
+export async function extendEscrowCoverage(
+  network: CoverageNetwork,
+  contractId: string,
+  toLedger: number,
+  resumeFrom: number,
+): Promise<void> {
+  const last = await latestCoverage(network, contractId);
+  if (!last) {
+    const from = resumeFrom > 0 ? Math.min(resumeFrom, toLedger) : toLedger;
+    await db.execute(
+      `INSERT INTO escrow_coverage (network, contract_id, from_ledger, to_ledger, opened_by)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [network, contractId, from, toLedger, resumeFrom > 0 ? 'resume' : 'bootstrap'],
+    );
+    return;
+  }
+  if (toLedger <= Number(last.to_ledger)) return;
+  await db.execute(
+    'UPDATE escrow_coverage SET to_ledger = $2, updated_at = NOW() WHERE id = $1',
+    [last.id, toLedger],
+  );
+}

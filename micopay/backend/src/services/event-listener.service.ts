@@ -29,6 +29,15 @@ export function jitteredBackoff(attempt: number, baseMs: number, maxMs: number):
   return Math.floor(Math.random() * cap) + 1;
 }
 
+/**
+ * B4: contratos de `ESCROW_DECLINE_CONTRACT_IDS` que no tienen listener. Un
+ * `decline` en uno de ellos no se veria: el arranque lo registra como error.
+ */
+export function declineContractsNotListened(listened: readonly string[], decline: readonly string[]): string[] {
+  const set = new Set(listened);
+  return decline.filter((id) => !set.has(id));
+}
+
 /** True when the RPC error indicates the requested ledger predates the 7-day window. */
 export function isBeforeOldestLedgerError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
@@ -354,21 +363,34 @@ export function createProductionListener(
     );
     const counts = await reconcileEscrowTrades({ contractId });
     logger.warn({ ...counts, contract_id: contractId, category: 'event-listener-gap' }, '[event-listener] Gap reconciliation finished');
+    // B4: lo que sigue es un tramo nuevo; el hueco queda sin cubrir.
+    const { openEscrowCoverage } = await import('../db/event-cursor.model.js');
+    await openEscrowCoverage(network, contractId, toLedger, 'gap');
   };
+
+  // B4: red del proceso; con ella se guardan los eventos y la cobertura.
+  const network = config.stellarNetwork === 'TESTNET' ? 'testnet' as const : 'public' as const;
+  // Ultimo cursor leido: si el contrato no tiene tramo de cobertura (cursor de
+  // antes de B4), el tramo empieza ahi.
+  let lastLoaded = 0;
 
   const loadCursor = async (): Promise<number> => {
     const { getEventCursor } = await import('../db/event-cursor.model.js');
-    return getEventCursor(contractId);
+    lastLoaded = await getEventCursor(contractId);
+    return lastLoaded;
   };
 
+  // El cursor primero y la cobertura despues: si algo falla entre los dos, la
+  // cobertura queda corta (dice menos de lo leido), nunca de mas.
   const saveCursor = async (ledger: number): Promise<void> => {
-    const { setEventCursor } = await import('../db/event-cursor.model.js');
-    return setEventCursor(contractId, ledger);
+    const { setEventCursor, extendEscrowCoverage } = await import('../db/event-cursor.model.js');
+    await setEventCursor(contractId, ledger);
+    await extendEscrowCoverage(network, contractId, ledger, lastLoaded);
   };
 
   const dispatch = async (event: RawContractEvent): Promise<void> => {
     const { dispatchEscrowEvent } = await import('./event-dispatcher.service.js');
-    return dispatchEscrowEvent(event);
+    await dispatchEscrowEvent(event, network);
   };
 
   return new EscrowEventListener(contractId, {

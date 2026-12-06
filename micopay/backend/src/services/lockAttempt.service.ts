@@ -17,7 +17,7 @@
  */
 import { createHash } from 'crypto';
 import pino from 'pino';
-import db from '../db/schema.js';
+import db, { type TxClient } from '../db/schema.js';
 import { config } from '../config.js';
 import { insertTradeAuditEvent } from '../db/audit-log.model.js';
 import { rpcRead } from '../lib/stellarRpc.js';
@@ -137,9 +137,15 @@ export async function markLockConfirmed(params: {
   requestId?: string | null;
   /** WP3: plazo en cadena ya conocido (evento o `get_trade`); si falta, se lee. */
   fundsTimeout?: { timeoutLedger: number; latestLedger: number };
+  /**
+   * B4: cliente de una transaccion (`withTransaction`). El listener guarda el
+   * evento y aplica el lock en la misma. Sin el, cada escritura va suelta.
+   */
+  client?: TxClient;
 }): Promise<'locked' | 'cancelled' | 'noop'> {
   const { tradeId, lockTxHash, actor, source } = params;
-  const trade = await db.getOne('SELECT * FROM trades WHERE id = $1', [tradeId]);
+  const q = params.client ?? db;
+  const trade = await q.getOne('SELECT * FROM trades WHERE id = $1', [tradeId]);
   if (!trade) return 'noop';
 
   if (trade.lock_tx_hash) {
@@ -156,7 +162,7 @@ export async function markLockConfirmed(params: {
   let toState: 'locked' | 'cancelled';
   if (trade.status === 'pending') {
     toState = 'locked';
-    await db.execute(
+    await q.execute(
       `UPDATE trades
        SET status = 'locked',
            stellar_trade_id = $2,
@@ -170,7 +176,7 @@ export async function markLockConfirmed(params: {
     );
   } else if (trade.status === 'cancelled') {
     toState = 'cancelled';
-    await db.execute(
+    await q.execute(
       `UPDATE trades
        SET stellar_trade_id = $2,
            lock_tx_hash = $2,
@@ -189,18 +195,30 @@ export async function markLockConfirmed(params: {
     return 'noop';
   }
 
-  const after = await db.getOne('SELECT status, lock_tx_hash FROM trades WHERE id = $1', [tradeId]);
+  const after = await q.getOne('SELECT status, lock_tx_hash FROM trades WHERE id = $1', [tradeId]);
   if (after?.lock_tx_hash !== lockTxHash) return 'noop'; // otra via gano la carrera
 
   // La marca de repeticion la pone `lockTrade` en la ruta HTTP; aqui solo se
   // asegura que exista para las demas vias.
-  await db.insertUnique(
-    `INSERT INTO processed_tx (tx_hash, source_route, user_id, processed_at)
-     VALUES ($1, 'trade/lock', $2, NOW())
-     RETURNING tx_hash`,
-    [lockTxHash, trade.seller_id],
-    'tx_hash',
-  );
+  if (params.client) {
+    // Dentro de la transaccion: si otra via ya lo marco, no se repite.
+    const marked = await q.getOne('SELECT tx_hash FROM processed_tx WHERE tx_hash = $1', [lockTxHash]);
+    if (!marked) {
+      await q.execute(
+        `INSERT INTO processed_tx (tx_hash, source_route, user_id, processed_at)
+         VALUES ($1, 'trade/lock', $2, NOW())`,
+        [lockTxHash, trade.seller_id],
+      );
+    }
+  } else {
+    await db.insertUnique(
+      `INSERT INTO processed_tx (tx_hash, source_route, user_id, processed_at)
+       VALUES ($1, 'trade/lock', $2, NOW())
+       RETURNING tx_hash`,
+      [lockTxHash, trade.seller_id],
+      'tx_hash',
+    );
+  }
 
   await insertTradeAuditEvent({
     tradeId,
@@ -214,10 +232,12 @@ export async function markLockConfirmed(params: {
       stellar_trade_id: lockTxHash,
       confirmed_by: source,
     },
-  });
+  }, q);
 
   // WP3: el plazo de los fondos corre desde ESTE lock, no desde la creacion.
-  await captureFundsTimeout(trade, params.fundsTimeout);
+  // Con transaccion solo se guarda un plazo ya conocido: leer la red dentro de
+  // ella dejaria la transaccion abierta esperando al RPC.
+  if (!params.client || params.fundsTimeout) await captureFundsTimeout(trade, params.fundsTimeout, q);
 
   if (toState === 'locked') {
     // Bloquea el vendedor; el aviso es para el comprador.
