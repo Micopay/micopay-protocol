@@ -142,6 +142,12 @@ export async function markLockConfirmed(params: {
    * evento y aplica el lock en la misma. Sin el, cada escritura va suelta.
    */
   client?: TxClient;
+  /**
+   * Con `client`: lo que no es de la base (aviso push, leer el plazo de la red)
+   * se deja aqui para correrlo DESPUES del COMMIT. Si la transaccion se
+   * deshace, no se avisa de un lock que la base no guardo.
+   */
+  afterCommit?: Array<() => Promise<void>>;
 }): Promise<'locked' | 'cancelled' | 'noop'> {
   const { tradeId, lockTxHash, actor, source } = params;
   const q = params.client ?? db;
@@ -235,14 +241,23 @@ export async function markLockConfirmed(params: {
   }, q);
 
   // WP3: el plazo de los fondos corre desde ESTE lock, no desde la creacion.
-  // Con transaccion solo se guarda un plazo ya conocido: leer la red dentro de
-  // ella dejaria la transaccion abierta esperando al RPC.
-  if (!params.client || params.fundsTimeout) await captureFundsTimeout(trade, params.fundsTimeout, q);
+  // Con transaccion, un plazo ya conocido se guarda en ella; leerlo de la red
+  // se deja para despues del COMMIT, para no tener la transaccion abierta
+  // esperando al RPC.
+  if (!params.client || params.fundsTimeout) {
+    await captureFundsTimeout(trade, params.fundsTimeout, q);
+  } else {
+    params.afterCommit?.push(() => captureFundsTimeout(trade));
+  }
 
   if (toState === 'locked') {
     // Bloquea el vendedor; el aviso es para el comprador.
-    sendTradeUpdateNotification(trade.buyer_id, { tradeId, kind: 'locked', amountMxn: Number(trade.amount_mxn) })
-      .catch((err: unknown) => logger.error({ err, trade_id: tradeId, category: 'lock-attempt' }, '[lock-attempt] Push notification failed silently'));
+    const notify = async () => {
+      await sendTradeUpdateNotification(trade.buyer_id, { tradeId, kind: 'locked', amountMxn: Number(trade.amount_mxn) })
+        .catch((err: unknown) => logger.error({ err, trade_id: tradeId, category: 'lock-attempt' }, '[lock-attempt] Push notification failed silently'));
+    };
+    if (params.client) params.afterCommit?.push(notify);
+    else void notify();
   }
   return toState;
 }

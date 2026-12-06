@@ -12,7 +12,7 @@ SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE IF NOT EXISTS escrow_events (
   id                BIGSERIAL PRIMARY KEY,
-  network           micopay_network NOT NULL,
+  network           micopay_network NOT NULL CHECK (network IN ('public', 'testnet')),
   contract_id       VARCHAR(56) NOT NULL,
   event_id          TEXT NOT NULL,
   type              TEXT NOT NULL
@@ -35,7 +35,7 @@ CREATE INDEX IF NOT EXISTS idx_escrow_events_contract_trade
 
 CREATE TABLE IF NOT EXISTS escrow_coverage (
   id          BIGSERIAL PRIMARY KEY,
-  network     micopay_network NOT NULL,
+  network     micopay_network NOT NULL CHECK (network IN ('public', 'testnet')),
   contract_id VARCHAR(56) NOT NULL,
   from_ledger INTEGER NOT NULL,
   to_ledger   INTEGER NOT NULL,

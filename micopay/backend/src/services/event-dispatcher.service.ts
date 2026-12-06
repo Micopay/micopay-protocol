@@ -162,10 +162,15 @@ const SETTLED_STATES = new Set(['completed', 'refunded']);
  *
  * Devuelve la operacion de MicoPay que corresponde al evento, o null.
  */
-export async function applyEscrowEvent(parsed: ParsedEscrowEvent, q: Q = db): Promise<string | null> {
+export async function applyEscrowEvent(
+  parsed: ParsedEscrowEvent,
+  q: Q = db,
+  /** Lo que debe correr despues del COMMIT (avisos, lecturas de red). */
+  afterCommit?: Array<() => Promise<void>>,
+): Promise<string | null> {
   if (parsed.type === 'released') return handleReleased(parsed, q);
   if (parsed.type === 'refunded' || parsed.type === 'declined') return handleRefunded(parsed, q);
-  if (parsed.type === 'locked') return handleLocked(parsed, q);
+  if (parsed.type === 'locked') return handleLocked(parsed, q, afterCommit);
   return (await findTradeForEvent(parsed, q))?.id ?? null;
 }
 
@@ -200,14 +205,15 @@ export async function recordAndApplyEscrowEvent(
   parsed: ParsedEscrowEvent,
   network: EventNetwork,
 ): Promise<'applied' | 'duplicate'> {
-  return db.withTransaction(async (tx) => {
+  const afterCommit: Array<() => Promise<void>> = [];
+  const result = await db.withTransaction(async (tx) => {
     const seen = await tx.getOne(
       'SELECT id FROM escrow_events WHERE network = $1 AND contract_id = $2 AND event_id = $3',
       [network, parsed.contractId, parsed.eventId],
     );
     if (seen) return 'duplicate';
 
-    const tradeId = await applyEscrowEvent(parsed, tx);
+    const tradeId = await applyEscrowEvent(parsed, tx, afterCommit);
     const payload = parsed.lock
       ? { seller: parsed.lock.seller, buyer: parsed.lock.buyer, amount: String(parsed.lock.amount),
           timeout_ledger: parsed.lock.timeoutLedger ?? null }
@@ -223,8 +229,17 @@ export async function recordAndApplyEscrowEvent(
       [network, parsed.contractId, parsed.eventId, parsed.type, parsed.contractTradeIdHex,
         tradeId, parsed.ledger, parsed.txHash, JSON.stringify(payload)],
     );
-    return 'applied';
+    return 'applied' as const;
   });
+  // Ya guardado: ahora si, lo que sale de la base. Un fallo aqui no deshace
+  // nada ni hace reintentar el evento.
+  for (const run of afterCommit) {
+    await run().catch((err: unknown) => logger.error(
+      { err, event_id: parsed.eventId, category: 'event-dispatcher' },
+      '[dispatcher] After-commit step failed',
+    ));
+  }
+  return result;
 }
 
 // ── Handlers ──────────────────────────────────────────────────────────────
@@ -277,7 +292,7 @@ async function findTradeForEvent(ev: ParsedEscrowEvent, q: Q = db): Promise<{ id
  * solo si lo bloqueado es exactamente lo pactado: cualquier diferencia se
  * registra y no se aplica.
  */
-async function handleLocked(ev: ParsedEscrowEvent, q: Q): Promise<string | null> {
+async function handleLocked(ev: ParsedEscrowEvent, q: Q, afterCommit?: Array<() => Promise<void>>): Promise<string | null> {
   const found = await findTradeForEvent(ev, q);
   if (!found || !ev.lock) return found?.id ?? null;
 
@@ -316,7 +331,7 @@ async function handleLocked(ev: ParsedEscrowEvent, q: Q): Promise<string | null>
     // El ledger del evento como referencia: si el listener va atrasado, la
     // estimacion sale tarde, nunca temprano.
     fundsTimeout: ev.lock.timeoutLedger != null ? { timeoutLedger: ev.lock.timeoutLedger, latestLedger: ev.ledger } : undefined,
-    ...(q === db ? {} : { client: q as TxClient }),
+    ...(q === db ? {} : { client: q as TxClient, afterCommit }),
   });
   logger.info(
     { trade_id: trade.id, result, ledger: ev.ledger, tx_hash: ev.txHash, category: 'event-dispatcher' },

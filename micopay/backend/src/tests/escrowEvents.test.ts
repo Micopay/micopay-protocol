@@ -124,6 +124,18 @@ async function testLockedConfirmsInsideTheTransaction() {
   console.log('  ✓ locked: confirma el lock y guarda lo bloqueado');
 }
 
+async function testLockedWithoutTimeoutDefersTheChainRead() {
+  // Contrato viejo: `locked` sin timeout_ledger. El plazo se lee de la red
+  // despues del COMMIT, no con la transaccion abierta.
+  const ctid = hex();
+  const trade = await makeTrade('pending', ctid);
+  const e = ev('locked', ctid, { lock: { seller: trade.seller.address, buyer: trade.buyer.address, amount: 1000000000n } });
+  strictEqual(await recordAndApplyEscrowEvent(e, NET), 'applied');
+  strictEqual(await statusOf(trade.id), 'locked');
+  strictEqual((await eventsFor(e.eventId)).length, 1);
+  console.log('  ✓ locked sin plazo: confirma y deja la lectura de red para después');
+}
+
 async function testSameEventTwiceIsDuplicate() {
   const ctid = hex();
   const trade = await makeTrade('revealing', ctid);
@@ -241,6 +253,7 @@ async function main() {
   await testUnknownTradeIsRecordedWithoutTrade();
   await testReportedKeepsPayloadAndTrade();
   await testLockedConfirmsInsideTheTransaction();
+  await testLockedWithoutTimeoutDefersTheChainRead();
   await testSameEventTwiceIsDuplicate();
   await testFailureRollsBackEffectAndEvent();
   await testListenerRestartNeitherDuplicatesNorLoses();

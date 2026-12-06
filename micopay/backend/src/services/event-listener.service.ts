@@ -369,6 +369,7 @@ export function createProductionListener(
   };
 
   // B4: red del proceso; con ella se guardan los eventos y la cobertura.
+  // Igual que `processNetwork()` del dispatcher, sin importarlo aqui (carga la base).
   const network = config.stellarNetwork === 'TESTNET' ? 'testnet' as const : 'public' as const;
   // Ultimo cursor leido: si el contrato no tiene tramo de cobertura (cursor de
   // antes de B4), el tramo empieza ahi.
