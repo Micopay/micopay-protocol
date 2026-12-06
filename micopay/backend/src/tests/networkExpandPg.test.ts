@@ -30,7 +30,10 @@ const DB = `network_test_${RUN}`;
 const ROLE_PW = `pw_${RUN}`;
 const NETWORK_MIGRATION = 'migrations/20261206120000_network_expand.up.sql';
 // Posteriores que dependen del dominio de red; se deshacen primero.
-const LATER_MIGRATIONS = ['migrations/20261207120000_network_history_staging.up.sql'];
+const LATER_MIGRATIONS = [
+  'migrations/20261207120000_network_history_staging.up.sql',
+  'migrations/20261208120000_escrow_events.up.sql',
+];
 
 function urlFor(user?: string, password?: string): string {
   const u = new URL(admin!);
@@ -106,7 +109,8 @@ async function main(): Promise<void> {
       const cols = await c.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM information_schema.columns
           WHERE table_schema = 'public' AND column_name = 'network' AND domain_name = 'micopay_network'
-            AND table_name <> 'compliance_filings_net'`,
+            -- Tablas de migraciones posteriores, que nacen con la red explícita.
+            AND table_name NOT IN ('compliance_filings_net', 'escrow_events', 'escrow_coverage')`,
       );
       strictEqual(cols.rows[0].n, 20, '19 tablas de dinero + agent_networks');
 

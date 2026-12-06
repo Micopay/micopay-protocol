@@ -57,6 +57,8 @@ jobs:
         run: npm run test:with-transaction
       - name: Tests del listener de eventos — BLOQUEANTE
         run: npm run test:event-listener
+      - name: Tests de eventos del escrow (B4, PostgreSQL real) — BLOQUEANTE
+        run: npm run test:escrow-events
       - name: Tests del inventario por red — BLOQUEANTE
         run: npm run test:trades-network-inventory
       - name: Tests de preparación de agentes — BLOQUEANTE
