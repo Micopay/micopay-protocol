@@ -58,6 +58,12 @@ function testLiveWrongParties() {
   strictEqual(v.matches, false);
 }
 
+function testLiveNothingToCompare() {
+  // pending sin lock y sin escrow: no coincide ni deja de coincidir.
+  const v = chainViewFromLive({ status: 'pending' }, null, expected, AT);
+  strictEqual(v.matches, null);
+}
+
 function testLiveNotFoundOpen() {
   const v = chainViewFromLive({ status: 'locked', lock_tx_hash: 'h' }, null, expected, AT);
   strictEqual(v.state, null);
@@ -87,12 +93,13 @@ function testCursor() {
   deepStrictEqual(decodeCursor(c), { createdAt: AT.toISOString(), id });
   strictEqual(decodeCursor(null), null);
   throws(() => decodeCursor('basura'), /INVALID_CURSOR/);
+  throws(() => decodeCursor(encodeCursor(AT, '-'.repeat(36))), /INVALID_CURSOR/);
   throws(() => decodeCursor(Buffer.from(`${AT.toISOString()}|1; DROP TABLE trades`).toString('base64url')), /INVALID_CURSOR/);
 }
 
 const tests = [
   testRowNeverChecked, testRowCheckedMatches, testRowCheckedNoEscrowState, testRowUnderReview,
-  testLiveMatches, testLiveChainSettledRowOpen, testLiveWrongParties, testLiveNotFoundOpen,
+  testLiveMatches, testLiveChainSettledRowOpen, testLiveWrongParties, testLiveNothingToCompare, testLiveNotFoundOpen,
   testRefundCause, testFormatStroops, testCursor,
 ];
 for (const t of tests) {

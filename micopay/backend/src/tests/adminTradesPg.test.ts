@@ -140,6 +140,7 @@ async function main(): Promise<void> {
       // Detalle.
       strictEqual(await getTradeDetail(db, tReview, 'public'), null, 'una operacion de testnet no se abre como public');
       strictEqual(await getTradeDetail(db, 'no-es-uuid', 'public'), null);
+      strictEqual(await getTradeDetail(db, '-'.repeat(36), 'public'), null, 'id malformado: 404, no error de Postgres');
 
       const dDecline = await getTradeDetail(db, pDecline, 'public');
       strictEqual(dDecline?.refundCause, 'decline');

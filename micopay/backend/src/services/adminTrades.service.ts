@@ -67,6 +67,8 @@ const STATE_BY_STATUS: Record<string, Exclude<ChainState, null>> = {
   refunded: 'Refunded',
 };
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const iso = (d: Date | string | null | undefined): string | null =>
   d == null ? null : new Date(d).toISOString();
 
@@ -110,7 +112,8 @@ export function chainViewFromLive(
   at: Date,
 ): ChainView {
   const action = decideReconciliation(row, onChain, expected);
-  const matches = action.kind === 'none' || action.kind === 'capture_timeout';
+  // Sin escrow en cadena y nada que reclamar (p. ej. pending sin lock): no hay con que comparar.
+  const matches = !onChain && action.kind === 'none' ? null : action.kind === 'none' || action.kind === 'capture_timeout';
   return { state: onChain?.status ?? null, source: 'rpc', checkedAt: at.toISOString(), matches };
 }
 
@@ -134,7 +137,7 @@ export function encodeCursor(createdAt: Date | string, id: string): string {
 export function decodeCursor(cursor: string | null | undefined): { createdAt: string; id: string } | null {
   if (!cursor) return null;
   const [createdAt, id] = Buffer.from(cursor, 'base64url').toString().split('|');
-  if (!createdAt || !id || Number.isNaN(Date.parse(createdAt)) || !/^[0-9a-f-]{36}$/i.test(id)) {
+  if (!createdAt || !id || Number.isNaN(Date.parse(createdAt)) || !UUID.test(id)) {
     throw new Error('INVALID_CURSOR');
   }
   return { createdAt, id };
@@ -148,7 +151,9 @@ const SELECT = `
          t.secret_hash, t.seller_id, t.buyer_id,
          c.id AS client_id, c.username AS client_username,
          a.id AS agent_id, a.username AS agent_username,
-         s.stellar_address AS seller_address, b.stellar_address AS buyer_address
+         -- Una cuenta borrada conserva su direccion en deleted_stellar_address: el escrow se pacto con ella.
+         COALESCE(s.stellar_address, s.deleted_stellar_address) AS seller_address,
+         COALESCE(b.stellar_address, b.deleted_stellar_address) AS buyer_address
     FROM trades t
     JOIN users c ON c.id = CASE WHEN t.provider_id = t.seller_id THEN t.buyer_id ELSE t.seller_id END
     LEFT JOIN users a ON a.id = t.provider_id
@@ -234,7 +239,7 @@ export async function getTradeDetail(
   network: AdminNetwork,
   deps: DetailDeps = {},
 ): Promise<TradeDetail | null> {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
+  if (!UUID.test(id)) return null;
   const params: any[] = [id];
   const row = await db.getOne(`${SELECT} WHERE t.id = $1 AND ${networkClause(network, params)}`, params);
   if (!row) return null;
