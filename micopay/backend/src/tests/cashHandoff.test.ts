@@ -28,6 +28,7 @@
 import { strictEqual, ok } from "assert";
 import { randomBytes } from "crypto";
 import db from "../db/schema.js";
+import { approveKycSession } from "./kycFixtures.js";
 import {
   getTradeSecret,
   merchantConfirmScan,
@@ -66,6 +67,8 @@ async function createUser(label: string): Promise<string> {
       false,
     ],
   );
+  // C0: un agente activo necesita KYC vigente para recibir operaciones.
+  if (row?.id) await approveKycSession(row.id, 1);
   if (!row?.id) throw new Error(`Failed to seed user ${label}`);
   return row.id;
 }

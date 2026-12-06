@@ -19,6 +19,7 @@ import Fastify from 'fastify';
 import fastifyJwt from '@fastify/jwt';
 import { strictEqual, ok } from 'assert';
 import db, { pool } from '../db/schema.js';
+import { approveKycSession } from './kycFixtures.js';
 import { config } from '../config.js';
 import { tradeRoutes } from '../routes/trades.js';
 import { cashBreakdownForTrade } from '../services/trade.service.js';
@@ -117,6 +118,8 @@ async function createUser(label: string, ratePercent?: number): Promise<string> 
      RETURNING id`,
     [`G${'H'.repeat(47)}${suffix}`, `h5_${label}_${suffix}`, `hash_h5_${label}_${suffix}`, true, 'online', false],
   );
+  // C0: un agente activo necesita KYC vigente para recibir operaciones.
+  if (row?.id) await approveKycSession(row.id, 1);
   if (ratePercent !== undefined) {
     await db.execute(
       `INSERT INTO merchant_configs (user_id, rate_percent, min_trade_mxn, max_trade_mxn, daily_cap_mxn, updated_at)

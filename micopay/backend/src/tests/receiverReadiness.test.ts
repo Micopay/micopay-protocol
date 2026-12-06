@@ -169,6 +169,7 @@ async function testCreateTradeIntegration() {
   const { default: Fastify } = await import('fastify');
   const { default: fastifyJwt } = await import('@fastify/jwt');
   const { default: db } = await import('../db/schema.js');
+  const { approveKycSession } = await import('./kycFixtures.js');
   const { tradeRoutes } = await import('../routes/trades.js');
   const { AppError } = await import('../utils/errors.js');
 
@@ -194,6 +195,8 @@ async function testCreateTradeIntegration() {
        VALUES ($1, $2, $3, $4, $5, $6, 'active') RETURNING id`,
       [`G${'R'.repeat(46)}${suffix}`, `rr_${suffix}`, `hash_rr_${suffix}`, true, 'online', false],
     );
+    // C0: un agente activo necesita KYC vigente para recibir operaciones.
+    await approveKycSession(row!.id, 1);
     return row!.id;
   };
   const countTrades = async () => (await db.getMany('SELECT id FROM trades')).length;

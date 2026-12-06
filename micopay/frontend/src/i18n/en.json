@@ -336,6 +336,11 @@
   "inbox": {
     "title": "Inbox",
     "scan": "Scan",
+    "locationTitle": "My location",
+    "locationMissing": "Without a location you don't appear on the map.",
+    "locationSet": "This is how clients find you on the map.",
+    "locationUpdate": "Update",
+    "locationSetNow": "Set location",
     "noTrades": "No transactions",
     "locked": "Assets in escrow · ${{amount}} MXN",
     "pending": "Awaiting escrow lock",
@@ -803,7 +808,7 @@
       "title": "My location",
       "notSet": "You haven't set your location yet. Customers can't find you on the map.",
       "useCurrent": "Use my current location",
-      "dragHint": "Drag the pin to adjust",
+      "dragHint": "Your phone gives an approximate location. Drag the pin to the exact spot where you serve clients.",
       "addressLabel": "Address (optional)",
       "addressPlaceholder": "E.g. Av. Insurgentes Sur 123, Col. Roma",
       "save": "Save location",
@@ -814,7 +819,9 @@
       "saveError": "Couldn't save the location. Please try again.",
       "gettingLocation": "Getting your location…",
       "locationError": "Couldn't get your location. Check your GPS permissions.",
-      "noLocationWarning": "Without a location set you won't appear on the map. Go to Settings to set it."
+      "noLocationWarning": "Without a location set you won't appear on the map. Go to Settings to set it.",
+      "permissionDenied": "MicoPay has no location permission. Turn it on in your phone settings and try again.",
+      "openSettings": "Open settings"
     },
     "resume": "Resume",
     "pause": "Pause"

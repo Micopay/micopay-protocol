@@ -187,6 +187,10 @@ export async function merchantRoutes(app: FastifyInstance) {
    *
    * `publish_storefront` es ese consentimiento y por omision es false. Tener
    * `meeting_point` lleno NO se interpreta como permiso para publicarlo.
+   *
+   * Solo cambian los campos que vienen en el cuerpo: actualizar las
+   * coordenadas desde el GPS no borra la zona, el punto de encuentro ni el
+   * consentimiento. Un texto vacío borra ese campo a propósito.
    */
   app.patch('/merchants/me/location', {
     preHandler: [authMiddleware],
@@ -216,13 +220,18 @@ export async function merchantRoutes(app: FastifyInstance) {
     // Ensure config row exists before updating location
     await getOrCreateMerchantConfig(request.user.id);
 
+    // Texto ausente = no se toca; vacío = se borra.
+    const text = (v: string | undefined) => (v === undefined ? undefined : v.trim() || null);
+    const areaLabel = text(body.area_label);
+    const meetingPoint = text(body.meeting_point);
+
     const updated = await db.getOne(
       `UPDATE merchant_configs
        SET latitude = $2,
            longitude = $3,
-           area_label = $4,
-           meeting_point = $5,
-           publish_storefront = $6,
+           area_label = CASE WHEN $4 THEN $5 ELSE area_label END,
+           meeting_point = CASE WHEN $6 THEN $7 ELSE meeting_point END,
+           publish_storefront = COALESCE($8, publish_storefront),
            updated_at = NOW()
        WHERE user_id = $1
        RETURNING user_id, latitude, longitude, area_label, meeting_point,
@@ -231,10 +240,13 @@ export async function merchantRoutes(app: FastifyInstance) {
         request.user.id,
         body.latitude,
         body.longitude,
-        body.area_label ?? null,
-        body.meeting_point ?? null,
-        // Consentimiento explicito: ausente significa NO publicar.
-        body.publish_storefront === true,
+        areaLabel !== undefined,
+        areaLabel ?? null,
+        meetingPoint !== undefined,
+        meetingPoint ?? null,
+        // Consentimiento explicito: solo cambia si se manda. Una fila nueva
+        // nace con false.
+        body.publish_storefront ?? null,
       ],
     );
 

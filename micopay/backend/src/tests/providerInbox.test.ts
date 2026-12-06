@@ -23,6 +23,7 @@ import Fastify from 'fastify';
 import fastifyJwt from '@fastify/jwt';
 import { strictEqual, ok } from 'assert';
 import db from '../db/schema.js';
+import { approveKycSession } from './kycFixtures.js';
 import { config } from '../config.js';
 import { tradeRoutes } from '../routes/trades.js';
 import { AppError } from '../utils/errors.js';
@@ -53,6 +54,8 @@ async function createUser(label: string): Promise<{ id: string; username: string
      RETURNING id`,
     [`G${'C'.repeat(53)}${suffix}`, username, `hash_cash3_${label}_${suffix}`, true, 'online', false],
   );
+  // C0: un agente activo necesita KYC vigente para recibir operaciones.
+  if (row?.id) await approveKycSession(row.id, 1);
   if (!row?.id) throw new Error(`Failed to seed user ${label}`);
   return { id: row.id, username };
 }

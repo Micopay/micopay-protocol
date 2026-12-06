@@ -17,6 +17,7 @@
 
 import db from "../db/schema.js";
 import { AppError, NotFoundError } from "../utils/errors.js";
+import { getEffectiveKycLevel } from "./kyc-gate.service.js";
 
 export type ProviderStatus =
   | "not_enrolled"
@@ -56,6 +57,8 @@ export interface ProviderReadiness {
 
 interface UserRow {
   id: string;
+  /** C0: nivel vigente calculado desde las sesiones del entorno; no es la columna. */
+  effective_kyc_level: number;
   provider_status: ProviderStatus | null;
   availability: string | null;
   merchant_available: boolean | null;
@@ -76,7 +79,7 @@ interface ConfigRow {
 }
 
 async function loadUser(userId: string): Promise<UserRow> {
-  const user = await db.getOne<UserRow>(
+  const user = await db.getOne<Omit<UserRow, "effective_kyc_level">>(
     `SELECT id, provider_status, availability, merchant_available, is_suspended,
             kyc_level, kyc_provider
        FROM users
@@ -84,7 +87,7 @@ async function loadUser(userId: string): Promise<UserRow> {
     [userId],
   );
   if (!user) throw new NotFoundError("USER_NOT_FOUND", "Usuario no encontrado", `User ${userId}`);
-  return user;
+  return { ...user, effective_kyc_level: await getEffectiveKycLevel(userId) };
 }
 
 /** El estado nulo de una fila vieja se lee como "no inscrito", nunca como activo. */
@@ -98,16 +101,17 @@ function statusOf(user: UserRow): ProviderStatus {
  * aceptarla aqui seria dar por verificada a una persona por un tramite distinto.
  */
 function kycSatisfied(user: UserRow): boolean {
-  const level = user.kyc_level ?? 0;
-  return user.kyc_provider === "didit" && level >= REQUIRED_PROVIDER_KYC_LEVEL;
+  // C0: el nivel vigente solo sale de sesiones aprobadas de Didit en el
+  // entorno de este backend, asi que ya es "de MicoPay" por construccion.
+  return user.effective_kyc_level >= REQUIRED_PROVIDER_KYC_LEVEL;
 }
 
 function buildItems(user: UserRow, config: ConfigRow | null): ReadinessItem[] {
-  const level = user.kyc_level ?? 0;
+  const level = user.effective_kyc_level;
 
   const kycDetail = (() => {
     if (kycSatisfied(user)) return null;
-    if (user.kyc_provider && user.kyc_provider !== "didit") {
+    if (user.kyc_provider && user.kyc_provider !== "didit" && level === 0) {
       return `La verificacion de ${user.kyc_provider} no habilita Red MicoPay; falta la de MicoPay.`;
     }
     return `Se necesita verificacion de identidad nivel ${REQUIRED_PROVIDER_KYC_LEVEL} (actual: ${level}).`;
@@ -164,8 +168,8 @@ export async function getProviderReadiness(userId: string): Promise<ProviderRead
     availability: user.availability,
     merchant_available: user.merchant_available === true,
     required_kyc_level: REQUIRED_PROVIDER_KYC_LEVEL,
-    kyc_level: user.kyc_level ?? 0,
-    kyc_provider: user.kyc_provider,
+    kyc_level: user.effective_kyc_level,
+    kyc_provider: user.effective_kyc_level > 0 ? "didit" : user.kyc_provider,
   };
 }
 
