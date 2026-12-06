@@ -29,6 +29,8 @@ const RUN = Math.random().toString(36).slice(2, 8);
 const DB = `network_test_${RUN}`;
 const ROLE_PW = `pw_${RUN}`;
 const NETWORK_MIGRATION = 'migrations/20261206120000_network_expand.up.sql';
+// Posteriores que dependen del dominio de red; se deshacen primero.
+const LATER_MIGRATIONS = ['migrations/20261207120000_network_history_staging.up.sql'];
 
 function urlFor(user?: string, password?: string): string {
   const u = new URL(admin!);
@@ -67,8 +69,14 @@ async function main(): Promise<void> {
     ok(pending.includes(NETWORK_MIGRATION), 'la imagen trae la migración de red');
     await runMigrations();
     await withClient(urlFor(), async (c) => {
-      // Se deshace la de red y se vuelve a aplicar con filas viejas presentes.
+      // Se deshace la de red (antes, las que dependen de ella) y se vuelve a
+      // aplicar con filas viejas presentes.
       const sqlDir = join(process.cwd(), '..', 'sql', 'migrations');
+      for (const later of [...LATER_MIGRATIONS].reverse()) {
+        const file = later.replace('migrations/', '').replace('.up.sql', '.down.sql');
+        await c.query(readFileSync(join(sqlDir, file), 'utf-8'));
+        await c.query('DELETE FROM schema_migrations WHERE filename = $1', [later]);
+      }
       const down = readdirSync(sqlDir).find((f) => f === '20261206120000_network_expand.down.sql');
       ok(down, 'existe el rollback');
       await c.query(readFileSync(join(sqlDir, down!), 'utf-8'));
@@ -97,7 +105,8 @@ async function main(): Promise<void> {
 
       const cols = await c.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM information_schema.columns
-          WHERE table_schema = 'public' AND column_name = 'network' AND domain_name = 'micopay_network'`,
+          WHERE table_schema = 'public' AND column_name = 'network' AND domain_name = 'micopay_network'
+            AND table_name <> 'compliance_filings_net'`,
       );
       strictEqual(cols.rows[0].n, 20, '19 tablas de dinero + agent_networks');
 
