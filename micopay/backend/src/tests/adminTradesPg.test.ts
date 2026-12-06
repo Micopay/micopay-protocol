@@ -171,9 +171,41 @@ async function main(): Promise<void> {
       strictEqual(down?.timeoutLedger, 1000);
       strictEqual(down?.id, pLocked);
 
+      // Sin red: se lista y se abre como unverified, nunca como public o testnet.
+      strictEqual((await getTradeDetail(db, noNet, 'unverified'))?.id, noNet);
+      strictEqual((await getTradeDetail(db, noNet, 'testnet')), null);
+      strictEqual((await getTradeDetail(db, pLocked, 'unverified')), null);
+
+      // Lectura de la conciliacion anterior al ultimo cambio de estado: no verificable.
+      const stale = await trade({ network: 'testnet', client: beto, status: 'completed', extra: { chain_checked_at: '2026-12-01T00:00:00Z', completed_at: '2026-12-01T05:00:00Z' } });
+      const sv = (await listTrades(db, { network: 'testnet' })).items.find((x) => x.id === stale)!;
+      deepStrictEqual(sv.chain, { state: null, source: 'rpc', checkedAt: '2026-12-01T00:00:00.000Z', matches: null });
+      // Cambio registrado solo en la auditoria (sin completed_at), despues de la lectura.
+      const staleAudit = await trade({ network: 'testnet', client: beto, status: 'locked', extra: { chain_checked_at: '2026-12-01T00:00:00Z' } });
+      await c.query(`INSERT INTO audit_log (trade_id, from_state, to_state, actor, occurred_at) VALUES ($1, 'pending', 'locked', 'u', '2026-12-01T01:00:00Z')`, [staleAudit]);
+      strictEqual((await listTrades(db, { network: 'testnet' })).items.find((x) => x.id === staleAudit)!.chain.matches, null);
+
+      // Limite invalido: pagina por defecto, no error de Postgres.
+      strictEqual((await listTrades(db, { limit: Number('abc') })).items.length, 6);
+
+      // Paginacion con 12 filas en el mismo milisegundo (microsegundos distintos), paginas de 5.
+      const sameMs: string[] = [];
+      for (let i = 0; i < 12; i++) {
+        sameMs.push(await trade({ network: 'testnet', client: beto, status: 'pending', extra: { created_at: `2026-11-01T00:00:00.123${String(100 + i * 50).padStart(3, '0')}Z` } }));
+      }
+      const seenIds: string[] = [];
+      let cur: string | null = null;
+      do {
+        const pg2 = await listTrades(db, { network: 'testnet', limit: 5, cursor: cur });
+        seenIds.push(...ids(pg2));
+        cur = pg2.nextCursor;
+      } while (cur);
+      strictEqual(new Set(seenIds).size, seenIds.length, 'sin repetidos');
+      ok(sameMs.every((i) => seenIds.includes(i)), `todas las del mismo milisegundo: ${sameMs.filter((i) => seenIds.includes(i)).length}/12`);
+
       // Solo lectura: nada cambio.
       const after = await c.query(`SELECT count(*)::int AS n FROM trades WHERE chain_checked_at IS NOT NULL`);
-      strictEqual(after.rows[0].n, 1);
+      strictEqual(after.rows[0].n, 3);
     });
     console.log('✅ operaciones de la consola contra PostgreSQL real');
   } finally {

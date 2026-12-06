@@ -36,6 +36,14 @@ function testRowCheckedNoEscrowState() {
   strictEqual(v.matches, null);
 }
 
+function testRowStaleCheck() {
+  // Leida cuando estaba locked; luego se completo por HTTP: lo leido ya no vale.
+  const v = chainViewFromRow({ status: 'completed', chain_checked_at: '2026-12-01T00:00:00Z', status_changed_at: '2026-12-01T05:00:00Z' });
+  deepStrictEqual(v, { state: null, source: 'rpc', checkedAt: '2026-12-01T00:00:00.000Z', matches: null });
+  // Leida despues del cambio: vale.
+  strictEqual(chainViewFromRow({ status: 'completed', chain_checked_at: '2026-12-01T06:00:00Z', status_changed_at: '2026-12-01T05:00:00Z' }).matches, true);
+}
+
 function testRowUnderReview() {
   const v = chainViewFromRow({ status: 'completed', chain_review_reason: 'settlement_conflict', chain_review_at: AT, chain_checked_at: new Date(0) });
   deepStrictEqual(v, { state: null, source: 'rpc', checkedAt: AT.toISOString(), matches: false });
@@ -89,16 +97,18 @@ function testFormatStroops() {
 
 function testCursor() {
   const id = '3f2a1b4c-0000-4000-8000-000000000001';
-  const c = encodeCursor(AT, id);
-  deepStrictEqual(decodeCursor(c), { createdAt: AT.toISOString(), id });
+  const TS = '2026-12-06T12:00:00.123456Z';
+  deepStrictEqual(decodeCursor(encodeCursor(TS, id)), { createdAt: TS, id });
+  // Sin microsegundos no se acepta: con milisegundos se perdian filas.
+  throws(() => decodeCursor(encodeCursor(AT.toISOString(), id)), /INVALID_CURSOR/);
   strictEqual(decodeCursor(null), null);
   throws(() => decodeCursor('basura'), /INVALID_CURSOR/);
-  throws(() => decodeCursor(encodeCursor(AT, '-'.repeat(36))), /INVALID_CURSOR/);
+  throws(() => decodeCursor(encodeCursor(TS, '-'.repeat(36))), /INVALID_CURSOR/);
   throws(() => decodeCursor(Buffer.from(`${AT.toISOString()}|1; DROP TABLE trades`).toString('base64url')), /INVALID_CURSOR/);
 }
 
 const tests = [
-  testRowNeverChecked, testRowCheckedMatches, testRowCheckedNoEscrowState, testRowUnderReview,
+  testRowNeverChecked, testRowCheckedMatches, testRowCheckedNoEscrowState, testRowStaleCheck, testRowUnderReview,
   testLiveMatches, testLiveChainSettledRowOpen, testLiveWrongParties, testLiveNothingToCompare, testLiveNotFoundOpen,
   testRefundCause, testFormatStroops, testCursor,
 ];

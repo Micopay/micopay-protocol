@@ -88,6 +88,8 @@ export function formatStroops(stroops: bigint | string | number): string {
  * - Marcada para revision: no coincide; el estado en cadena no se guarda.
  * - Leida sin marca: la conciliacion corrige o marca toda diferencia, asi que
  *   el contrato esta en el estado que implica la fila.
+ * - Leida antes del ultimo cambio de estado de la fila: lo leido ya no dice
+ *   nada del estado actual; no verificable hasta la siguiente lectura.
  * - Nunca leida: no verificable.
  */
 export function chainViewFromRow(row: {
@@ -95,11 +97,17 @@ export function chainViewFromRow(row: {
   chain_review_reason?: string | null;
   chain_review_at?: Date | string | null;
   chain_checked_at?: Date | string | null;
+  /** Ultimo cambio de estado de la fila (auditoria o completed_at). */
+  status_changed_at?: Date | string | null;
 }): ChainView {
   if (row.chain_review_reason) {
     return { state: null, source: 'rpc', checkedAt: iso(row.chain_review_at ?? row.chain_checked_at), matches: false };
   }
   if (!row.chain_checked_at) return UNKNOWN;
+  const checkedAt = iso(row.chain_checked_at)!;
+  if (row.status_changed_at && new Date(row.status_changed_at) > new Date(checkedAt)) {
+    return { state: null, source: 'rpc', checkedAt, matches: null };
+  }
   const state = STATE_BY_STATUS[row.status] ?? null;
   return { state, source: 'rpc', checkedAt: iso(row.chain_checked_at), matches: state ? true : null };
 }
@@ -130,14 +138,19 @@ export function refundCauseFrom(status: string, events: Array<Record<string, any
   return 'unknown';
 }
 
-export function encodeCursor(createdAt: Date | string, id: string): string {
-  return Buffer.from(`${iso(createdAt)}|${id}`).toString('base64url');
+// Con microsegundos, como los guarda Postgres: con milisegundos se saltaban
+// las filas del mismo milisegundo que la ultima de la pagina.
+const CURSOR_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+
+/** `createdAt` es `created_cursor` de la consulta (texto UTC con microsegundos). */
+export function encodeCursor(createdAt: string, id: string): string {
+  return Buffer.from(`${createdAt}|${id}`).toString('base64url');
 }
 
 export function decodeCursor(cursor: string | null | undefined): { createdAt: string; id: string } | null {
   if (!cursor) return null;
   const [createdAt, id] = Buffer.from(cursor, 'base64url').toString().split('|');
-  if (!createdAt || !id || Number.isNaN(Date.parse(createdAt)) || !UUID.test(id)) {
+  if (!createdAt || !id || !CURSOR_TS.test(createdAt) || Number.isNaN(Date.parse(createdAt)) || !UUID.test(id)) {
     throw new Error('INVALID_CURSOR');
   }
   return { createdAt, id };
@@ -146,6 +159,9 @@ export function decodeCursor(cursor: string | null | undefined): { createdAt: st
 const SELECT = `
   SELECT t.id, t.network, t.flow, t.asset_code, t.amount_stroops, t.status,
          t.chain_review_reason, t.chain_review_at, t.chain_checked_at, t.created_at,
+         to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_cursor,
+         GREATEST(t.completed_at, (SELECT max(al.occurred_at) FROM audit_log al
+                                    WHERE al.trade_id = t.id AND al.from_state <> al.to_state)) AS status_changed_at,
          t.provider_id, t.escrow_contract_id, t.lock_tx_hash, t.release_tx_hash,
          t.locked_at, t.completed_at, t.funds_timeout_ledger, t.refund_started_at,
          t.secret_hash, t.seller_id, t.buyer_id,
@@ -191,7 +207,8 @@ export async function listTrades(
   db: Reader,
   opts: { network?: AdminNetwork | 'unverified'; filter?: TradeFilter; cursor?: string | null; userId?: string; limit?: number },
 ): Promise<{ items: TradeSummary[]; nextCursor: string | null }> {
-  const limit = Math.min(Math.max(opts.limit ?? PAGE_MAX, 1), PAGE_MAX);
+  const asked = Number.isFinite(opts.limit) ? Math.floor(opts.limit!) : PAGE_MAX;
+  const limit = Math.min(Math.max(asked, 1), PAGE_MAX);
   const params: any[] = [];
   const where = [networkClause(opts.network ?? 'public', params)];
 
@@ -220,7 +237,7 @@ export async function listTrades(
   const last = page[page.length - 1];
   return {
     items: page.map(toSummary),
-    nextCursor: rows.length > limit && last ? encodeCursor(last.created_at, last.id) : null,
+    nextCursor: rows.length > limit && last ? encodeCursor(last.created_cursor, last.id) : null,
   };
 }
 
@@ -232,11 +249,15 @@ export interface DetailDeps {
   now?: () => Date;
 }
 
-/** Detalle de una operacion de esa red; null si no existe en esa red. */
+/**
+ * Detalle de una operacion de esa red; null si no existe en esa red.
+ * `unverified` abre las que no tienen red acreditada; la ruta no inyecta
+ * lector ni capacidades para ellas (no se sabe a que red preguntar).
+ */
 export async function getTradeDetail(
   db: Reader,
   id: string,
-  network: AdminNetwork,
+  network: AdminNetwork | 'unverified',
   deps: DetailDeps = {},
 ): Promise<TradeDetail | null> {
   if (!UUID.test(id)) return null;
