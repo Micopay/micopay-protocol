@@ -60,6 +60,21 @@ export type CoverageNetwork = 'public' | 'testnet';
 
 interface CoverageRow { id: string | number; from_ledger: number | string; to_ledger: number | string }
 
+async function insertCoverage(
+  network: CoverageNetwork, contractId: string, from: number, to: number, openedBy: string,
+): Promise<void> {
+  try {
+    await db.execute(
+      `INSERT INTO escrow_coverage (network, contract_id, from_ledger, to_ledger, opened_by)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [network, contractId, from, to, openedBy],
+    );
+  } catch (err) {
+    // Otra tarea abrio el mismo tramo a la vez: ya existe, no es un error.
+    if ((err as { code?: string })?.code !== '23505') throw err;
+  }
+}
+
 async function latestCoverage(network: CoverageNetwork, contractId: string): Promise<CoverageRow | null> {
   return db.getOne<CoverageRow>(
     `SELECT id, from_ledger, to_ledger FROM escrow_coverage
@@ -79,11 +94,7 @@ export async function openEscrowCoverage(
   const last = await latestCoverage(network, contractId);
   // Un tramo que ya empieza ahi (reintento) no se duplica.
   if (last && Number(last.from_ledger) === fromLedger) return;
-  await db.execute(
-    `INSERT INTO escrow_coverage (network, contract_id, from_ledger, to_ledger, opened_by)
-     VALUES ($1, $2, $3, $4, $5)`,
-    [network, contractId, fromLedger, fromLedger, openedBy],
-  );
+  await insertCoverage(network, contractId, fromLedger, fromLedger, openedBy);
 }
 
 /**
@@ -100,16 +111,14 @@ export async function extendEscrowCoverage(
   const last = await latestCoverage(network, contractId);
   if (!last) {
     const from = resumeFrom > 0 ? Math.min(resumeFrom, toLedger) : toLedger;
-    await db.execute(
-      `INSERT INTO escrow_coverage (network, contract_id, from_ledger, to_ledger, opened_by)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [network, contractId, from, toLedger, resumeFrom > 0 ? 'resume' : 'bootstrap'],
-    );
+    await insertCoverage(network, contractId, from, toLedger, resumeFrom > 0 ? 'resume' : 'bootstrap');
     return;
   }
   if (toLedger <= Number(last.to_ledger)) return;
+  // La condicion va en el SQL: con dos tareas a la vez, la mas atrasada no
+  // regresa el tramo.
   await db.execute(
-    'UPDATE escrow_coverage SET to_ledger = $2, updated_at = NOW() WHERE id = $1',
+    'UPDATE escrow_coverage SET to_ledger = $2, updated_at = NOW() WHERE id = $1 AND to_ledger < $2',
     [last.id, toLedger],
   );
 }

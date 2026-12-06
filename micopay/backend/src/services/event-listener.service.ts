@@ -30,12 +30,12 @@ export function jitteredBackoff(attempt: number, baseMs: number, maxMs: number):
 }
 
 /**
- * B4: contratos de `ESCROW_DECLINE_CONTRACT_IDS` que no tienen listener. Un
- * `decline` en uno de ellos no se veria: el arranque lo registra como error.
+ * B4: contratos configurados (con `decline` o con constancia de efectivo) que
+ * no tienen listener. Sus eventos no se verian: el arranque lo registra.
  */
-export function declineContractsNotListened(listened: readonly string[], decline: readonly string[]): string[] {
+export function contractsNotListened(listened: readonly string[], configured: readonly string[]): string[] {
   const set = new Set(listened);
-  return decline.filter((id) => !set.has(id));
+  return configured.filter((id) => !set.has(id));
 }
 
 /** True when the RPC error indicates the requested ledger predates the 7-day window. */

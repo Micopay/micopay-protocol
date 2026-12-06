@@ -13,7 +13,7 @@ import { deepStrictEqual, ok, strictEqual } from 'assert';
 import { randomUUID } from 'crypto';
 import db, { pool } from '../db/schema.js';
 import { recordAndApplyEscrowEvent, type ParsedEscrowEvent, type RawContractEvent } from '../services/event-dispatcher.service.js';
-import { EscrowEventListener, declineContractsNotListened, type EventListenerDeps } from '../services/event-listener.service.js';
+import { EscrowEventListener, contractsNotListened, type EventListenerDeps } from '../services/event-listener.service.js';
 import { extendEscrowCoverage, openEscrowCoverage } from '../db/event-cursor.model.js';
 
 const NET = 'testnet' as const;
@@ -168,6 +168,25 @@ async function testFailureRollsBackEffectAndEvent() {
   console.log('  ✓ si guardar el evento falla, el efecto se deshace');
 }
 
+async function testEventsAreAppendOnly() {
+  if (!pool) {
+    console.log('  - solo inserción: se salta sin PostgreSQL');
+    return;
+  }
+  const e = ev('released', hex());
+  await recordAndApplyEscrowEvent(e, NET);
+  for (const sql of [
+    "UPDATE escrow_events SET tx_hash = 'x' WHERE event_id = $1",
+    'DELETE FROM escrow_events WHERE event_id = $1',
+  ]) {
+    let blocked = false;
+    try { await db.execute(sql, [e.eventId]); } catch { blocked = true; }
+    ok(blocked, `Blocked: ${sql.split(' ')[0]}`);
+  }
+  strictEqual((await eventsFor(e.eventId))[0].tx_hash, e.txHash);
+  console.log('  ✓ escrow_events es de solo inserción');
+}
+
 async function testListenerRestartNeitherDuplicatesNorLoses() {
   const trades = await Promise.all([0, 1, 2].map(async () => {
     const ctid = hex();
@@ -240,9 +259,9 @@ async function testCoverage() {
 }
 
 function testDeclineContractsNotListened() {
-  deepStrictEqual(declineContractsNotListened(['CA', 'CB'], ['CB', 'CC']), ['CC']);
-  deepStrictEqual(declineContractsNotListened(['CA'], []), []);
-  console.log('  ✓ contratos con decline sin listener');
+  deepStrictEqual(contractsNotListened(['CA', 'CB'], ['CB', 'CC']), ['CC']);
+  deepStrictEqual(contractsNotListened(['CA'], []), []);
+  console.log('  ✓ contratos configurados sin listener');
 }
 
 async function main() {
@@ -256,6 +275,7 @@ async function main() {
   await testLockedWithoutTimeoutDefersTheChainRead();
   await testSameEventTwiceIsDuplicate();
   await testFailureRollsBackEffectAndEvent();
+  await testEventsAreAppendOnly();
   await testListenerRestartNeitherDuplicatesNorLoses();
   await testCoverage();
   testDeclineContractsNotListened();
