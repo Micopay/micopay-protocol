@@ -336,6 +336,11 @@
   "inbox": {
     "title": "Bandeja de entrada",
     "scan": "Escanear",
+    "locationTitle": "Mi ubicación",
+    "locationMissing": "Sin ubicación no apareces en el mapa.",
+    "locationSet": "Así te encuentran los clientes en el mapa.",
+    "locationUpdate": "Actualizar",
+    "locationSetNow": "Fijar ubicación",
     "noTrades": "No hay operaciones",
     "locked": "Activos en garantía · ${{amount}} MXN",
     "pending": "Esperando bloqueo en garantía",
@@ -803,7 +808,7 @@
       "title": "Mi ubicación",
       "notSet": "Aún no has fijado tu ubicación. Los clientes no pueden encontrarte en el mapa.",
       "useCurrent": "Usar mi ubicación actual",
-      "dragHint": "Arrastra el pin para ajustar",
+      "dragHint": "Tu teléfono da una ubicación aproximada. Arrastra el pin al lugar exacto donde atiendes.",
       "addressLabel": "Dirección (opcional)",
       "addressPlaceholder": "Ej. Av. Insurgentes Sur 123, Col. Roma",
       "save": "Guardar ubicación",
@@ -814,7 +819,9 @@
       "saveError": "No se pudo guardar la ubicación. Intenta de nuevo.",
       "gettingLocation": "Obteniendo tu ubicación…",
       "locationError": "No se pudo obtener tu ubicación. Verifica los permisos de GPS.",
-      "noLocationWarning": "Sin ubicación fijada no apareces en el mapa. Ve a Ajustes para fijarla."
+      "noLocationWarning": "Sin ubicación fijada no apareces en el mapa. Ve a Ajustes para fijarla.",
+      "permissionDenied": "MicoPay no tiene permiso de ubicación. Actívalo en los ajustes del teléfono y vuelve a intentarlo.",
+      "openSettings": "Abrir ajustes"
     },
     "resume": "Reanudar",
     "pause": "Pausar"
