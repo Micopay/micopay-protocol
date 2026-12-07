@@ -37,6 +37,8 @@ const SendPayment = ({ onBack, onDone, onSent }: SendPaymentProps) => {
   const [memo, setMemo] = useState('');
   const [step, setStep] = useState<Step>('form');
   const [error, setError] = useState<string | null>(null);
+  // PENDING: el pago pudo entrar; no se ofrece reintentar para no pagar dos veces.
+  const [pending, setPending] = useState(false);
   const [result, setResult] = useState<SendResult | null>(null);
   const [scanMsg, setScanMsg] = useState<string | null>(null);
 
@@ -67,6 +69,7 @@ const SendPayment = ({ onBack, onDone, onSent }: SendPaymentProps) => {
   const handleSend = async () => {
     setStep('sending');
     setError(null);
+    setPending(false);
     try {
       const r = await sendPayment({ destination, assetCode, amount, memo });
       setResult(r);
@@ -74,6 +77,7 @@ const SendPayment = ({ onBack, onDone, onSent }: SendPaymentProps) => {
       onSent?.(r);
     } catch (e) {
       setError(e instanceof PaymentError ? e.message : tr('sendPaymentText.sendFailed'));
+      setPending(e instanceof PaymentError && e.code === 'PENDING');
       setStep('error');
     }
   };
@@ -93,6 +97,17 @@ const SendPayment = ({ onBack, onDone, onSent }: SendPaymentProps) => {
         subtitle={t('send.successSubtitle', { amount, asset: assetCode })}
         hashUrl={result.explorerUrl}
         explorerLabel={t('send.viewExplorer')}
+        onPrimary={onDone}
+        primaryLabel={t('send.done')}
+      />
+    );
+  }
+  if (step === 'error' && pending) {
+    return (
+      <ResultScreen
+        ok={false}
+        title={t('send.pendingTitle')}
+        subtitle={error ?? ''}
         onPrimary={onDone}
         primaryLabel={t('send.done')}
       />

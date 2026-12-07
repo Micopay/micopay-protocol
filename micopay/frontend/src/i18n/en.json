@@ -140,6 +140,7 @@
     "successTitle": "Payment sent!",
     "successSubtitle": "You sent {{amount}} {{asset}}",
     "errorTitle": "Transfer failed",
+    "pendingTitle": "Payment processing",
     "viewExplorer": "View on explorer",
     "done": "Done",
     "retry": "Retry",
@@ -1563,7 +1564,9 @@
     "noTrust": "The recipient doesn't accept {{code}} yet (their trustline is missing).",
     "noDest": "The destination account doesn't exist or isn't activated on the network.",
     "underfunded": "Insufficient balance for this transfer (remember the network reserve).",
-    "submitFailed": "The payment couldn't be sent. Check your connection and try again."
+    "submitFailed": "The payment couldn't be sent. Check your connection and try again.",
+    "pending": "Your payment is still processing: Stellar hasn’t confirmed it yet. Check your history in a moment before sending it again.",
+    "trustlinePending": "Stellar hasn’t confirmed the {{code}} activation yet. Check again in a moment before retrying."
   },
   "escrowLockErrors": {
     "notLockable": "This operation uses an asset the app can't lock yet."

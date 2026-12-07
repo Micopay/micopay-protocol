@@ -36,6 +36,40 @@ export function isValidStellarAddress(addr: string): boolean {
   }
 }
 
+/** Busqueda de una transaccion enviada sin respuesta clara. Mutable solo para pruebas. */
+export const submitConfirmation = { polls: 30, intervalMs: 1000 };
+
+/**
+ * Envia la transaccion y devuelve su hash.
+ *
+ * Si Stellar la rechaza con codigos (sin fondos, sin trustline...), se relanza
+ * ese error tal cual. Si no hay codigos (tiempo de espera de Horizon, red), la
+ * transaccion pudo entrar igual: el 2026-12-07 un pago de la web con Lobstr
+ * entro en cadena mientras la app decia "Revisa tu conexion", y volver a
+ * enviarlo habria pagado dos veces. Por eso se busca por su hash antes de
+ * decir nada; si no aparece, el error es PENDING, no un fallo.
+ */
+async function submitAndConfirm(signedTx: Transaction, pendingMessage: string): Promise<string> {
+  try {
+    return (await server.submitTransaction(signedTx)).hash;
+  } catch (e: any) {
+    if (e?.response?.data?.extras?.result_codes) throw e;
+    const hash = signedTx.hash().toString('hex');
+    for (let i = 0; i < submitConfirmation.polls; i++) {
+      await new Promise((r) => setTimeout(r, submitConfirmation.intervalMs));
+      let found: { successful: boolean } | null = null;
+      try {
+        found = await server.transactions().transaction(hash).call();
+      } catch {
+        continue; // 404 = todavia no entra; error de red = seguir buscando
+      }
+      if (found.successful) return hash;
+      throw e;
+    }
+    throw new PaymentError('PENDING', pendingMessage);
+  }
+}
+
 function toAsset(code: string): Asset {
   const def = getAsset(code);
   if (!def) throw new PaymentError('ASSET_UNKNOWN', tr('paymentErrors.assetUnknown', { code }));
@@ -102,9 +136,10 @@ export async function ensureTrustline(assetCode: string): Promise<SendResult | n
   if (!(signedTx instanceof Transaction)) throw new PaymentError('INVALID_TX', tr('paymentErrors.invalidTx'));
 
   try {
-    const res = await server.submitTransaction(signedTx);
-    return { hash: res.hash, explorerUrl: buildTxUrl(res.hash) };
+    const hash = await submitAndConfirm(signedTx, tr('paymentErrors.trustlinePending', { code: assetCode }));
+    return { hash, explorerUrl: buildTxUrl(hash) };
   } catch (e: any) {
+    if (e instanceof PaymentError) throw e;
     const codes = e?.response?.data?.extras?.result_codes;
     if (codes?.transaction === 'tx_insufficient_balance') {
       throw new PaymentError('UNDERFUNDED', tr('paymentErrors.trustlineReserve'));
@@ -170,12 +205,13 @@ export async function sendPayment(params: {
   if (!(signedTx instanceof Transaction)) throw new PaymentError('INVALID_TX', tr('paymentErrors.invalidTx'));
 
   try {
-    const res = await server.submitTransaction(signedTx);
+    const hash = await submitAndConfirm(signedTx, tr('paymentErrors.pending'));
     return {
-      hash: res.hash,
-      explorerUrl: buildTxUrl(res.hash),
+      hash,
+      explorerUrl: buildTxUrl(hash),
     };
   } catch (e: any) {
+    if (e instanceof PaymentError) throw e;
     const codes = e?.response?.data?.extras?.result_codes;
     const op = codes?.operations?.[0];
     if (op === 'op_no_trust') {

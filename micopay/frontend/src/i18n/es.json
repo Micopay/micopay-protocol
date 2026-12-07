@@ -140,6 +140,7 @@
     "successTitle": "¡Pago enviado!",
     "successSubtitle": "Enviaste {{amount}} {{asset}}",
     "errorTitle": "No se pudo enviar",
+    "pendingTitle": "Pago en proceso",
     "viewExplorer": "Ver en el explorador",
     "done": "Listo",
     "retry": "Reintentar",
@@ -1563,7 +1564,9 @@
     "noTrust": "El destinatario no acepta {{code}} todavía (falta su línea de confianza).",
     "noDest": "La cuenta destino no existe o no está activada en la red.",
     "underfunded": "Saldo insuficiente para este envío (recuerda la reserva de red).",
-    "submitFailed": "No se pudo enviar el pago. Revisa tu conexión e intenta de nuevo."
+    "submitFailed": "No se pudo enviar el pago. Revisa tu conexión e intenta de nuevo.",
+    "pending": "Tu pago está en proceso: Stellar aún no lo confirma. Revisa tu historial en un momento antes de volver a enviarlo.",
+    "trustlinePending": "Stellar aún no confirma la activación de {{code}}. Revisa en un momento antes de intentarlo de nuevo."
   },
   "escrowLockErrors": {
     "notLockable": "Esta operación usa un activo que la app todavía no puede bloquear."
