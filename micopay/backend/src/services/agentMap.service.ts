@@ -87,18 +87,33 @@ export interface ListAgentMapDeps {
   now?: () => Date;
   /** Lecturas de Horizon en paralelo; bajo porque la tarea tiene 0.25 vCPU. */
   concurrency?: number;
+  /**
+   * Tiempo total para leer Horizon. Al vencer, los agentes que faltan quedan
+   * «No verificable» en vez de alargar la respuesta: con Horizon colgado cada
+   * lectura tarda 5 s y el mapa crecia linealmente con los agentes.
+   */
+  deadlineMs?: number;
 }
+
+export const MAP_DEADLINE_MS = 8_000;
 
 export async function listAgentMap(deps: ListAgentMapDeps): Promise<AgentMapPoint[]> {
   const readHorizon = deps.readHorizon ?? ((n, a) => readHorizonAccount(n, a));
   const now = deps.now ?? (() => new Date());
   const concurrency = Math.max(1, deps.concurrency ?? 4);
   const rows = await deps.query(AGENT_MAP_SQL);
+  const deadline = Date.now() + (deps.deadlineMs ?? MAP_DEADLINE_MS);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<'error'>((res) => {
+    timer = setTimeout(() => res('error'), Math.max(0, deadline - Date.now()));
+  });
+  const readBounded = (address: string): Promise<HorizonAccount | null | 'error'> =>
+    Date.now() >= deadline ? Promise.resolve('error') : Promise.race([readHorizon(deps.network, address), expired]);
 
   const out: AgentMapPoint[] = new Array(rows.length);
   for (let i = 0; i < rows.length; i += concurrency) {
     await Promise.all(rows.slice(i, i + concurrency).map(async (row, j) => {
-      const horizon = row.stellar_address ? await readHorizon(deps.network, row.stellar_address) : null;
+      const horizon = row.stellar_address ? await readBounded(row.stellar_address) : null;
       const r = evaluateAgentReadiness({
         network: deps.network,
         asset: deps.asset,
@@ -114,5 +129,6 @@ export async function listAgentMap(deps: ListAgentMapDeps): Promise<AgentMapPoin
       out[i + j] = toAgentMapPoint(row, r.verdict, r.headline);
     }));
   }
+  clearTimeout(timer);
   return out;
 }

@@ -85,11 +85,41 @@ async function testNoAddress() {
   console.log('  ✓ agente sin wallet');
 }
 
+async function testDeadlineWithHorizonHung() {
+  // Horizon colgado: sin plazo, 20 agentes tardaban 25 s (5 s cada 4).
+  const rows = Array.from({ length: 20 }, (_, i) => row({ user_id: `u${i}`, username: `ag${i}` }));
+  const t0 = Date.now();
+  const pts = await listAgentMap({
+    network: 'testnet', asset: { code: 'XLM', issuer: null }, query: async () => rows,
+    readHorizon: () => new Promise((res) => setTimeout(() => res('error'), 5000)),
+    deadlineMs: 300,
+  });
+  const ms = Date.now() - t0;
+  ok(ms < 1500, `el mapa respeta el plazo (tardó ${ms} ms)`);
+  strictEqual(pts.length, 20, 'todos los agentes salen');
+  ok(pts.every((p) => p.verdict === 'unverifiable'), 'los no leídos quedan No verificable');
+  console.log('  ✓ plazo total con Horizon colgado');
+}
+
+async function testDeadlineKeepsFastReads() {
+  // Las lecturas que llegan a tiempo se usan (cuenta inexistente → blocked, no unverifiable).
+  const rows = [row({ user_id: 'rapido', username: 'rapido' }), row({ user_id: 'lento', username: 'lento' })];
+  const pts = await listAgentMap({
+    network: 'testnet', asset: { code: 'XLM', issuer: null }, query: async () => rows,
+    readHorizon: () => new Promise((res) => setTimeout(() => res(null), 10)),
+    deadlineMs: 2000,
+  });
+  ok(pts.every((p) => p.verdict !== 'unverifiable'), 'con Horizon a tiempo no se pierde ninguna lectura');
+  console.log('  ✓ el plazo no afecta lecturas rápidas');
+}
+
 async function main() {
   testRoundCoord();
   testSqlReadsConfigDirectly();
   await testPoints();
   await testNoAddress();
+  await testDeadlineWithHorizonHung();
+  await testDeadlineKeepsFastReads();
   console.log('\nAll agent map tests passed.');
 }
 
