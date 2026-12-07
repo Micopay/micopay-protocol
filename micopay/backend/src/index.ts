@@ -4,7 +4,7 @@ import fastifyCors from '@fastify/cors';
 import fastifyHelmet from '@fastify/helmet';
 import { config, validateConfig, getCorsOptions } from './config.js';
 import { pingDb } from './db/schema.js';
-import { runMigrations } from './db/migrate.js';
+import { pendingMigrations, runMigrations } from './db/migrate.js';
 import { authRoutes } from './routes/auth.js';
 import { userRoutes } from './routes/users.js';
 import { tradeRoutes } from './routes/trades.js';
@@ -658,10 +658,20 @@ async function start() {
     // Ensure the schema exists before seeding/serving. Idempotent; only runs
     // against a real PostgreSQL connection (the in-memory store needs no migrations).
     if (await pingDb()) {
-      try {
-        await runMigrations();
-      } catch (err) {
-        app.log.error({ err, category: 'db' }, '[db] Boot migrations failed');
+      if (config.migrateOnBoot) {
+        try {
+          await runMigrations();
+        } catch (err) {
+          app.log.error({ err, category: 'db' }, '[db] Boot migrations failed');
+        }
+      } else {
+        // Plan de testnet 1A: el esquema lo pone la tarea de migración. Sin
+        // todas las migraciones de esta imagen no se sirve.
+        const pending = await pendingMigrations();
+        if (pending.length > 0) {
+          throw new Error(`Schema is behind this image (${pending.length} pending, first: ${pending[0]}). Run the migration task first.`);
+        }
+        app.log.info({ category: 'db' }, '[db] Schema version OK (migrations run by the migration task)');
       }
     }
 

@@ -39,6 +39,7 @@
     "test:expired-sweep": "cross-env ALLOW_IN_MEMORY_DB=true MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/expiredSweep.test.ts",
     "test:cancel-policy": "cross-env ALLOW_IN_MEMORY_DB=true MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/cancelPolicy.test.ts",
     "test:refund-eligibility": "cross-env ALLOW_IN_MEMORY_DB=true MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/refundEligibility.test.ts",
+    "test:agent-location-pg": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/agentLocationPg.test.ts",
     "test:meeting-point": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/meetingPointPrivacy.test.ts",
     "test:kyc-ledger": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/kycVolumeLedger.test.ts",
     "test:initiator": "cross-env ALLOW_IN_MEMORY_DB=true MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/initiatorAttribution.test.ts",
@@ -47,6 +48,9 @@
     "test:cash-handoff": "cross-env ALLOW_IN_MEMORY_DB=true MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/cashHandoff.test.ts",
     "test:demo-seed": "node --import tsx src/tests/demoSeedTrades.test.ts",
     "test:trade-asset": "cross-env ALLOW_IN_MEMORY_DB=true MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/tradeAsset.test.ts",
+    "test:network-expand-pg": "node --import tsx src/tests/networkExpandPg.test.ts",
+    "test:network-backfill-pg": "node --import tsx src/tests/networkBackfillPg.test.ts",
+    "test:migrate-pg": "node --import tsx src/tests/migratePg.test.ts",
     "test:trade-asset-pg": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/tradeAssetPg.test.ts",
     "test:fee-limit": "cross-env ALLOW_IN_MEMORY_DB=true MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/feeLimit.test.ts",
     "test:provider-inbox": "cross-env ALLOW_IN_MEMORY_DB=true MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/providerInbox.test.ts",
@@ -64,8 +68,11 @@
     "test:funds-deadline": "cross-env SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/fundsDeadline.test.ts",
     "test:event-listener": "cross-env ALLOW_IN_MEMORY_DB=true MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/event-listener.test.ts",
     "test:agent-map": "node --import tsx src/tests/agentMap.test.ts",
+    "test:trades-network-inventory": "node --import tsx src/tests/tradeNetworkInventory.test.ts",
     "test:agent-readiness": "node --import tsx src/tests/agentReadiness.test.ts",
-    "test:reconciliation": "cross-env SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/reconciliation.test.ts"
+    "test:reconciliation": "cross-env SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/reconciliation.test.ts",
+    "test:with-transaction": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/withTransaction.test.ts",
+    "test:didit-cutover": "cross-env SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/diditLiveCutover.test.ts"
   },
   "dependencies": {
     "@fastify/cors": "^8.5.0",

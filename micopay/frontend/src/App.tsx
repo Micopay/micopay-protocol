@@ -254,6 +254,7 @@ function InboxRoute() {
           onBack={() => navigate('/')}
           onOpenTrade={(tradeId) => navigate(`/trade/${tradeId}`)}
           autoScan={Boolean((location.state as { autoScan?: boolean } | null)?.autoScan)}
+          onOpenLocation={() => navigate('/merchant-settings', { state: { focusLocation: true } })}
       />
   );
 }
@@ -897,11 +898,13 @@ function ProfileRoute() {
 
 function MerchantSettingsRoute() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { sessionUser } = useAppCtx();
   return (
     <MerchantSettings
       token={sessionUser?.token ?? null}
       onBack={() => navigate('/')}
+      focusLocation={Boolean((location.state as { focusLocation?: boolean } | null)?.focusLocation)}
     />
   );
 }

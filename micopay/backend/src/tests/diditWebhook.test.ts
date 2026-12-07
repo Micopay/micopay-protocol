@@ -30,6 +30,9 @@
 
 import { strictEqual, ok } from "assert";
 import db, { pool } from "../db/schema.js";
+import { applyDiditDelivery } from "../services/diditDecision.service.js";
+import { getEffectiveKycLevel } from "../services/kyc-gate.service.js";
+import { approveKycSession } from "./kycFixtures.js";
 
 // Sufijo por corrida: contra PostgreSQL real la base persiste, y un contador
 // que reinicia choca con la unicidad de `username` y `stellar_address`.
@@ -40,13 +43,15 @@ async function createUser(label: string, level = 0): Promise<string> {
   seq++;
   const suffix = `${RUN}${String(seq).padStart(2, "0")}`;
   const row = await db.getOne<{ id: string }>(
-    `INSERT INTO users (stellar_address, username, phone_hash, kyc_level)
-     VALUES ($1, $2, $3, $4)
+    `INSERT INTO users (stellar_address, username, phone_hash)
+     VALUES ($1, $2, $3)
      RETURNING id`,
     // 1 + 47 + 8 = 56, el largo exacto de una direccion Stellar.
-    [`G${"M".repeat(47)}${suffix}`, `kyc1_${label}_${suffix}`, `h_kyc1_${label}_${suffix}`, level],
+    [`G${"M".repeat(47)}${suffix}`, `kyc1_${label}_${suffix}`, `h_kyc1_${label}_${suffix}`],
   );
   if (!row?.id) throw new Error(`Failed to seed ${label}`);
+  // C0: un nivel previo es una sesion aprobada, no la columna.
+  if (level > 0) await approveKycSession(row.id, level);
   return row.id;
 }
 
@@ -61,12 +66,9 @@ async function createSession(userId: string, requestedLevel: number, status = "p
   return sessionId;
 }
 
+/** C0: el nivel que cuenta es el vigente, calculado desde las sesiones. */
 async function levelOf(userId: string): Promise<number> {
-  const row = await db.getOne<{ kyc_level: number }>(
-    "SELECT kyc_level FROM users WHERE id = $1",
-    [userId],
-  );
-  return Number(row?.kyc_level ?? 0);
+  return getEffectiveKycLevel(userId);
 }
 
 /**
@@ -83,32 +85,20 @@ async function verifiedAtOf(userId: string): Promise<string | null> {
 }
 
 /**
- * Réplica de la lógica del handler, sin Fastify ni firma: la firma se verifica
- * antes y tiene su propia cobertura. Lo que se prueba aquí es qué hace el
- * handler con una entrega YA autenticada.
+ * C0: el mismo servicio que usa la ruta, sin Fastify ni firma: la firma se
+ * verifica antes y tiene su propia cobertura (diditSimulated.test.ts). Antes
+ * aquí había una copia de la lógica del handler, que podía seguir en verde
+ * aunque el handler cambiara.
  */
 async function applyWebhook(sessionId: string, status: string): Promise<string> {
-  const session = await db.getOne<{ user_id: string; requested_level: number; status: string }>(
-    `SELECT session_id, user_id, requested_level, status FROM kyc_didit_sessions WHERE session_id = $1`,
-    [sessionId],
-  );
-  if (!session) return "unknown_session";
-  if (session.status === status) return "duplicate";
-  if (session.status === "approved" && status !== "approved") return "refused_undo";
-
-  await db.execute(
-    `UPDATE kyc_didit_sessions SET status = $1, updated_at = NOW() WHERE session_id = $2`,
-    [status, sessionId],
-  );
-  if (status === "approved") {
-    await db.execute(
-      `UPDATE users
-       SET kyc_level = $1, kyc_provider = 'didit', kyc_level_verified_at = NOW()
-       WHERE id = $2 AND (kyc_level IS NULL OR kyc_level < $1)`,
-      [session.requested_level, session.user_id],
-    );
-  }
-  return "applied";
+  return applyDiditDelivery({
+    eventId: null,
+    sessionId,
+    payloadEnvironment: "sandbox",
+    status: status === "approved" ? "approved" : status === "pending" ? "pending" : "rejected",
+    reason: null,
+    changedAt: new Date(),
+  });
 }
 
 // ── 1. El payload no elige a quién verificar ───────────────────────────────
@@ -131,7 +121,7 @@ async function testUnknownSessionDoesNothing() {
   const before = await levelOf(user);
 
   const outcome = await applyWebhook("sess_que_no_existe", "approved");
-  strictEqual(outcome, "unknown_session", "una sesión desconocida se ignora");
+  strictEqual(outcome, "unknown_session", "una sesión desconocida no se aplica (queda guardada)");
   strictEqual(await levelOf(user), before, "sin tocar a nadie");
   console.log("  ✓ una sesión desconocida no muta ningún nivel");
 }
@@ -181,7 +171,7 @@ async function testApprovedSessionIsNotUndone() {
   await applyWebhook(sessionId, "approved");
   const outcome = await applyWebhook(sessionId, "declined");
 
-  strictEqual(outcome, "refused_undo", "una sesión aprobada no se deshace por una entrega posterior");
+  strictEqual(outcome, "refused_downgrade", "una sesión aprobada no se deshace por una entrega posterior");
   strictEqual(await levelOf(user), 2, "el nivel se mantiene");
   console.log("  ✓ una sesión ya aprobada no se revierte con una entrega tardía");
 }

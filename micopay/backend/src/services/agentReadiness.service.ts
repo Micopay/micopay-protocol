@@ -9,6 +9,8 @@
  * - Nada dice «Listo» si la cuenta esta borrada, suspendida o bloqueada, o si
  *   `provider_status` no es `active`.
  * - Horizon caido → «No verificable», nunca «Listo».
+ * - Activo que no es XLM sin emisor → «No verificable»: el codigo solo no
+ *   distingue la trustline correcta de la de otro emisor.
  * - Se devuelven las cifras: XLM total, gastable y requerido; saldo del activo.
  * - Trustline del emisor exacto y `is_authorized`.
  * - Para bloquear: saldo gastable contra importe + comision. XLM nativo no
@@ -103,10 +105,15 @@ export function evaluateAgentReadiness(input: EvaluateInput): AgentReadiness {
     detail: block,
   };
 
-  // ── Horizon no respondio ────────────────────────────────────────────────
-  if (input.horizon === 'error') {
+  // ── Horizon no respondio, o falta el emisor del activo ──────────────────
+  // Sin emisor no se puede saber si la trustline es la correcta: un activo con
+  // el mismo codigo de otro emisor no sirve. Nunca «Listo» sin comprobarlo.
+  const horizonDown = input.horizon === 'error';
+  const issuerMissing = !isNative && !issuer;
+  if (input.horizon === 'error' || issuerMissing) {
+    const unknown = horizonDown ? 'Stellar no respondió' : `Falta el emisor de ${assetLabel}`;
     const v: Verdict = block ? 'blocked' : 'unverifiable';
-    const reason = block ?? 'Stellar no respondió';
+    const reason = block ?? unknown;
     return {
       network: input.network,
       verdict: v,
@@ -114,10 +121,10 @@ export function evaluateAgentReadiness(input: EvaluateInput): AgentReadiness {
       perFlow: { cashout: { verdict: v, reason }, deposit: { verdict: v, reason } },
       checks: [
         micopayCheck,
-        { key: 'account', label: 'Cuenta activa en la red', ok: null, detail: 'Stellar no respondió' },
+        { key: 'account', label: 'Cuenta activa en la red', ok: null, detail: horizonDown ? 'Stellar no respondió' : null },
         { key: 'xlm', label: 'XLM para comisiones', ok: null, detail: null },
         ...(isNative ? [] : [
-          { key: 'trustline', label: `${assetLabel} activado (emisor correcto)`, ok: null, detail: null },
+          { key: 'trustline', label: `${assetLabel} activado (emisor correcto)`, ok: null, detail: issuerMissing ? unknown : null },
           { key: 'authorized', label: 'Autorizado por el emisor', ok: null, detail: null },
         ]),
         { key: 'asset_balance', label: `Saldo de ${assetLabel} para depósitos`, ok: null, detail: null },
@@ -159,7 +166,7 @@ export function evaluateAgentReadiness(input: EvaluateInput): AgentReadiness {
   const line = isNative ? undefined : balances.find((b) =>
     b.asset_type !== 'native'
     && b.asset_code?.toUpperCase() === code
-    && (!issuer || b.asset_issuer === issuer));
+    && b.asset_issuer === issuer);
   const hasLine = isNative || !!line;
   // Sin trustline no hay autorizacion que revisar; al crearla, la da el emisor.
   const authorized = isNative ? true : line ? line.is_authorized !== false : null;
