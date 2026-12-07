@@ -359,6 +359,13 @@ export const config = {
   merchantDisputePauseThreshold: parseInt(process.env.MERCHANT_DISPUTE_PAUSE_THRESHOLD || '3', 10),
   adminApiKey: process.env.ADMIN_API_KEY || '',
 
+  // Consola de administración (A4, Micopay/micopay-admin#5). Sin estos dos
+  // valores /api/admin niega todo: nunca queda abierta por falta de config.
+  // CF_ACCESS_TEAM_DOMAIN: https://<equipo>.cloudflareaccess.com (es el `iss`).
+  // CF_ACCESS_AUD: el "Application Audience (AUD) Tag" de la app en Access.
+  cfAccessTeamDomain: (process.env.CF_ACCESS_TEAM_DOMAIN || '').trim().replace(/\/+$/, ''),
+  cfAccessAud: (process.env.CF_ACCESS_AUD || '').trim(),
+
   // Tiered KYC gate (#314) — audit-only (never blocks) until this is
   // explicitly enabled. The "no Level 0 for cash↔crypto" floor is a verified
   // legal rule (identification from the first peso); the exact per-tier amounts

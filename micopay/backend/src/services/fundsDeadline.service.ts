@@ -17,7 +17,7 @@
  */
 import { createHash } from 'crypto';
 import pino from 'pino';
-import db from '../db/schema.js';
+import db, { type TxClient } from '../db/schema.js';
 import { config } from '../config.js';
 import { rpcRead } from '../lib/stellarRpc.js';
 import { readEscrowTrade } from './stellar.service.js';
@@ -50,9 +50,11 @@ function contractTradeIdBytes(secretHash: string): Buffer {
   return createHash('sha256').update(Buffer.from(secretHash, 'hex')).digest();
 }
 
-async function recordFundsTimeout(tradeId: string, timeoutLedger: number, latestLedger: number): Promise<Date> {
+async function recordFundsTimeout(
+  tradeId: string, timeoutLedger: number, latestLedger: number, q: Pick<TxClient, 'execute'> = db,
+): Promise<Date> {
   const estimate = estimateFromLedgers(timeoutLedger, latestLedger);
-  await db.execute(
+  await q.execute(
     `UPDATE trades
      SET funds_timeout_ledger = $2,
          funds_expires_at_estimate = $3
@@ -71,11 +73,13 @@ async function recordFundsTimeout(tradeId: string, timeoutLedger: number, latest
 export async function captureFundsTimeout(
   trade: TradeRow,
   known?: { timeoutLedger: number; latestLedger: number },
+  /** Cliente de una transaccion; solo se usa con `known` (sin lectura de red). */
+  q: Pick<TxClient, 'execute'> = db,
 ): Promise<void> {
   if (config.mockStellar) return;
   try {
     if (known) {
-      await recordFundsTimeout(trade.id, known.timeoutLedger, known.latestLedger);
+      await recordFundsTimeout(trade.id, known.timeoutLedger, known.latestLedger, q);
       return;
     }
     const { trade: onChain, latestLedger } = await readEscrowTrade({

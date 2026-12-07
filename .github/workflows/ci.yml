@@ -55,12 +55,32 @@ jobs:
         run: npm run migrate
       - name: Tests de withTransaction (A1, PostgreSQL real) — BLOQUEANTE
         run: npm run test:with-transaction
+      - name: Tests de staff_members (A3, PostgreSQL real) — BLOQUEANTE
+        # Si una escritura sale de la transacción puede quedarse esperando un
+        # candado que tiene la propia transacción: mejor fallar que colgarse.
+        timeout-minutes: 5
+        run: npm run test:staff-members
+      - name: Tests de /api/admin con Cloudflare Access (A4, PostgreSQL real) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:admin-console-auth
       - name: Tests del listener de eventos — BLOQUEANTE
         run: npm run test:event-listener
+      - name: Tests de eventos del escrow (B4, PostgreSQL real) — BLOQUEANTE
+        run: npm run test:escrow-events
       - name: Tests del inventario por red — BLOQUEANTE
         run: npm run test:trades-network-inventory
       - name: Tests de preparación de agentes — BLOQUEANTE
         run: npm run test:agent-readiness
+      # B5 (micopay-admin#15): operaciones de la consola. La de PostgreSQL
+      # crea y borra su propia base con el usuario del servicio.
+      - name: Tests de operaciones de la consola — BLOQUEANTE
+        run: npm run test:admin-trades
+      - name: Tests de operaciones de la consola (PostgreSQL real) — BLOQUEANTE
+        env:
+          ADMIN_DATABASE_URL: postgresql://micopay:micopay@localhost:5432/postgres
+        run: npm run test:admin-trades-pg
+      - name: Tests del mapa de agentes — BLOQUEANTE
+        run: npm run test:agent-map
       # C0: el nivel de KYC sale de las sesiones de Didit del entorno del
       # backend. Los locks del webhook y la caché necesitan PostgreSQL real.
       - name: Tests del nivel de KYC por entorno (C0) — BLOQUEANTE

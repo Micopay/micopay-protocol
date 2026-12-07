@@ -12,6 +12,7 @@ import { stellarRoutes } from './routes/stellar.js';
 import { defiRoutes } from './routes/defi.js';
 import { merchantRoutes } from './routes/merchants.js';
 import { adminRoutes } from './routes/admin.js';
+import { adminConsoleRoutes } from './routes/adminConsole.js';
 import { tradeSafetyRoutes } from './routes/trade-safety.js';
 import { rateRoutes } from './routes/rate.js';
 import { kycRoutes } from './routes/kyc.js';
@@ -28,7 +29,7 @@ import fastifyStatic from '@fastify/static';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerRequestId, toSupportCode } from './middleware/requestId.middleware.js';
-import { createProductionListener } from './services/event-listener.service.js';
+import { createProductionListener, contractsNotListened } from './services/event-listener.service.js';
 import type { EscrowEventListener } from './services/event-listener.service.js';
 import { sweepPendingRefunds } from './services/trade.service.js';
 import { resolveSubmittedLocks } from './services/lockAttempt.service.js';
@@ -269,6 +270,8 @@ app.register(defiRoutes, { prefix: '' });
 app.register(merchantRoutes, { prefix: '' });
 app.register(tradeSafetyRoutes, { prefix: '' });
 app.register(adminRoutes, { prefix: '' });
+// Consola de administración (A4): Cloudflare Access + staff_members, aparte de /admin.
+app.register(adminConsoleRoutes, { prefix: '/api/admin' });
 app.register(rateRoutes, { prefix: '' });
 app.register(kycRoutes, { prefix: '' });
 app.register(rampRoutes, { prefix: '' });
@@ -561,6 +564,21 @@ async function startEventListener(): Promise<void> {
       '[event-listener] Skipped (disabled, mock mode, or no contract ID configured)',
     );
     return;
+  }
+
+  // B4: un contrato con `decline` o con constancia de efectivo sin listener
+  // dejaria esos eventos sin ver.
+  for (const [name, configured] of [
+    ['ESCROW_DECLINE_CONTRACT_IDS', config.escrowDeclineContractIds],
+    ['ESCROW_PAID_REPORT_CONTRACT_IDS', config.escrowPaidReportContractIds],
+  ] as const) {
+    const unheard = contractsNotListened(contractIds, configured);
+    if (unheard.length > 0) {
+      app.log.error(
+        { variable: name, contract_ids: unheard, listened: contractIds, category: 'event-listener' },
+        `[event-listener] ${name} has contracts without a listener`,
+      );
+    }
   }
 
   try {
