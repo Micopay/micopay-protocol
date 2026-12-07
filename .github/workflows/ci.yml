@@ -63,6 +63,9 @@ jobs:
       - name: Tests de /api/admin con Cloudflare Access (A4, PostgreSQL real) — BLOQUEANTE
         timeout-minutes: 5
         run: npm run test:admin-console-auth
+      - name: Tests de las rutas de datos de la consola — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:admin-console-data
       - name: Tests del listener de eventos — BLOQUEANTE
         run: npm run test:event-listener
       - name: Tests de eventos del escrow (B4, PostgreSQL real) — BLOQUEANTE
