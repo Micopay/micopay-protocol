@@ -60,7 +60,7 @@ describe('build PUBLIC con el contrato de USDC en la lista', () => {
   });
   afterEach(() => vi.unstubAllEnvs());
 
-  it('con el .env de mainnet (XLM) sigue ofreciendo solo XLM', async () => {
+  it('si el .env pide solo XLM, no ofrece USDC aunque este en la lista', async () => {
     vi.stubEnv('VITE_ESCROW_ASSETS', 'XLM');
     vi.stubEnv('VITE_ESCROW_ASSET_CODE', 'XLM');
     const m = await import('../constants/escrowAssets');
