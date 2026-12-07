@@ -22,7 +22,6 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../config.js';
 import db from '../db/schema.js';
 import {
-  AccessKeysUnavailableError,
   AccessTokenError,
   createAccessVerifier,
   type AccessVerifier,

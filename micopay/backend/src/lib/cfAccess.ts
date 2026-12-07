@@ -35,8 +35,10 @@ export interface AccessVerifierOptions {
   fetchJwks?: () => Promise<{ keys: JsonWebKey[] }>;
   /** Para pruebas: reloj en segundos. */
   now?: () => number;
-  /** Para pruebas: mínimo entre dos recargas por `kid` desconocido. */
+  /** Para pruebas: mínimo entre dos intentos de recarga (con éxito o no). */
   minRefreshMs?: number;
+  /** Para pruebas: cuánto duran las llaves antes de refrescarlas. */
+  jwksTtlMs?: number;
 }
 
 /** El token no sirve: se responde 401. */
@@ -78,12 +80,20 @@ export function createAccessVerifier(opts: AccessVerifierOptions) {
       return (await res.json()) as { keys: JsonWebKey[] };
     });
 
+  const ttlMs = opts.jwksTtlMs ?? JWKS_TTL_MS;
+  const minRefreshMs = opts.minRefreshMs ?? JWKS_MIN_REFRESH_MS;
   let keys = new Map<string, KeyObject>();
   let fetchedAt = 0;
+  // Cuándo se intentó la última recarga y si falló. Se cuenta el intento,
+  // no solo el éxito: si Cloudflare está caído no se le vuelve a preguntar
+  // en cada petición.
+  let lastAttemptAt = 0;
+  let lastAttemptFailed = false;
   let inflight: Promise<void> | null = null;
 
   async function refresh(): Promise<void> {
     if (!inflight) {
+      lastAttemptAt = Date.now();
       inflight = (async () => {
         try {
           const jwks = await fetchJwks();
@@ -100,7 +110,9 @@ export function createAccessVerifier(opts: AccessVerifierOptions) {
           if (next.size === 0) throw new Error('sin llaves RSA');
           keys = next;
           fetchedAt = Date.now();
+          lastAttemptFailed = false;
         } catch (err: any) {
+          lastAttemptFailed = true;
           throw new AccessKeysUnavailableError(`cf-access: no hay llaves (${err?.message ?? err})`);
         } finally {
           inflight = null;
@@ -111,20 +123,29 @@ export function createAccessVerifier(opts: AccessVerifierOptions) {
   }
 
   async function keyFor(kid: string): Promise<KeyObject> {
-    const stale = Date.now() - fetchedAt > JWKS_TTL_MS;
-    if (keys.size === 0) {
-      await refresh();
-    } else if (stale) {
-      // Si Cloudflare no responde, las llaves que ya teníamos siguen valiendo:
-      // una caída de ellos no debe sacar a todo el equipo de la consola.
-      await refresh().catch(() => {});
-    } else if (!keys.has(kid) && Date.now() - fetchedAt > (opts.minRefreshMs ?? JWKS_MIN_REFRESH_MS)) {
-      // Rotación: Cloudflare publicó una llave nueva desde la última vez.
-      await refresh();
+    const stale = Date.now() - fetchedAt > ttlMs;
+    const mayRetry = Date.now() - lastAttemptAt > minRefreshMs;
+    // Rotación: un `kid` que no conocemos puede ser una llave nueva de Cloudflare.
+    if ((keys.size === 0 || stale || !keys.has(kid)) && mayRetry) {
+      try {
+        await refresh();
+      } catch (err) {
+        // Si Cloudflare no responde, las llaves que ya teníamos siguen
+        // valiendo: una caída de ellos no debe sacar al equipo de la consola.
+        // Pero si la llave del token no está entre ellas, no se sabe si el
+        // token es bueno: eso es "no se pudo verificar" (503), no un 401.
+        if (!keys.has(kid)) throw err;
+      }
     }
     const key = keys.get(kid);
-    if (!key) throw new AccessTokenError('kid desconocido');
-    return key;
+    if (key) return key;
+    // Solo con llaves al día y recién confirmadas se puede decir que el `kid`
+    // no existe (401). Si están vencidas o el último intento falló, el token
+    // podría ser bueno: "no se pudo verificar" (503).
+    if (keys.size === 0 || lastAttemptFailed || Date.now() - fetchedAt > ttlMs) {
+      throw new AccessKeysUnavailableError('cf-access: sin llaves para verificar este token');
+    }
+    throw new AccessTokenError('kid desconocido');
   }
 
   return async function verifyAccessJwt(token: string | undefined): Promise<AccessIdentity> {
@@ -138,7 +159,7 @@ export function createAccessVerifier(opts: AccessVerifierOptions) {
 
     const header = b64urlJson(h, 'cabecera');
     if (header?.alg !== 'RS256') throw new AccessTokenError(`alg ${header?.alg}`);
-    if (typeof header.kid !== 'string') throw new AccessTokenError('sin kid');
+    if (typeof header.kid !== 'string' || !header.kid) throw new AccessTokenError('sin kid');
 
     const key = await keyFor(header.kid);
     const ok = cryptoVerify(

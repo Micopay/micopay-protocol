@@ -234,6 +234,57 @@ async function main() {
     published = [K1.jwk];
   }
 
+  // ── Cloudflare caído con llaves vencidas en caché ───────────────────────
+  {
+    // Llaves siempre "viejas" (TTL negativo): cada petición querría refrescar.
+    published = [K1.jwk];
+    const conCache = await buildApp({ jwksTtlMs: -1 });
+    strictEqual((await call(conCache, asAccess(accessJwt(K1, activo.subject)))).status, 200, 'carga las llaves');
+
+    certsUp = false;
+    strictEqual(
+      (await call(conCache, asAccess(accessJwt(K1, activo.subject)))).status,
+      200,
+      'con Cloudflare caído, la llave en caché sigue valiendo',
+    );
+    strictEqual(
+      (await call(conCache, asAccess(accessJwt(K2, activo.subject)))).status,
+      503,
+      'kid que no está en caché y Cloudflare caído → 503, no 401',
+    );
+    await conCache.close();
+
+    // Con caída, no se le pregunta a Cloudflare en cada petición.
+    certsUp = true;
+    const throttled = await buildApp({ jwksTtlMs: -1, minRefreshMs: 60_000 });
+    strictEqual((await call(throttled, asAccess(accessJwt(K1, activo.subject)))).status, 200);
+    certsUp = false;
+    const antes = certsCalls;
+    for (let i = 0; i < 5; i++) {
+      strictEqual((await call(throttled, asAccess(accessJwt(K1, activo.subject)))).status, 200);
+      strictEqual((await call(throttled, asAccess(accessJwt(K2, activo.subject)))).status, 503);
+    }
+    strictEqual(certsCalls, antes, 'durante la caída no hubo más pedidos de llaves (intervalo mínimo)');
+    await throttled.close();
+    certsUp = true;
+    console.log('  ✓ Cloudflare caído: la caché sigue valiendo, un kid desconocido da 503, y no se reintenta en cada petición');
+  }
+
+  // ── kid vacío ───────────────────────────────────────────────────────────
+  {
+    const fresh = await buildApp();
+    const antes = certsCalls;
+    const sinKid = signRs256(
+      { alg: 'RS256', kid: '', typ: 'JWT' },
+      { iss: TEAM, aud: [AUD], sub: activo.subject, exp: now() + 600 },
+      K1.privateKey,
+    );
+    strictEqual((await call(fresh, asAccess(sinKid))).status, 401);
+    strictEqual(certsCalls, antes, 'un kid vacío ni siquiera pide las llaves');
+    await fresh.close();
+    console.log('  ✓ kid vacío → 401 sin pedir llaves');
+  }
+
   // ── Rutas desconocidas ──────────────────────────────────────────────────
   {
     strictEqual((await call(app, {}, '/api/admin/no-existe')).status, 401, 'sin JWT ni se confirma la ruta');
