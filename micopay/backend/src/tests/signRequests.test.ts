@@ -177,6 +177,79 @@ async function runTests() {
     });
     console.log('   ✓ Expired status verified\n');
 
+    // ── 9. La app lista sus solicitudes pendientes ──────────────────────────
+    console.log('9. GET /sign-requests/pending lists the wallet pending requests');
+    const resNew = await app.inject({
+      method: 'POST',
+      url: '/sign-requests',
+      headers: { authorization: `Bearer ${validDeviceToken}` },
+      payload: { txxdr: 'AAAAAGPendingForWallet==', identifier: 'coffee_tester', instruction: 'Pagar café' },
+    });
+    const pendingId = JSON.parse(resNew.payload).id;
+    const res9 = await app.inject({
+      method: 'GET',
+      url: '/sign-requests/pending',
+      headers: { authorization: `Bearer ${walletJwt}` },
+    });
+    strictEqual(res9.statusCode, 200, 'pending must not be parsed as an id');
+    const body9 = JSON.parse(res9.payload);
+    deepStrictEqual(body9.map((r: any) => r.id), [pendingId], 'only the live request for this wallet');
+    strictEqual(body9[0].app_name, 'Coffee Payments POS Test');
+    strictEqual(body9[0].xdr, 'AAAAAGPendingForWallet==');
+    strictEqual(body9[0].status, 'pending');
+    console.log('   ✓ Pending list for the wallet\n');
+
+    // ── 10. Otra cuenta no la ve ────────────────────────────────────────────
+    console.log('10. Another wallet does not see it');
+    const otherId = randomUUID();
+    const otherAddress = 'G' + 'B'.repeat(55);
+    await db.execute(
+      `INSERT INTO users (id, username, stellar_address) VALUES ($1, $2, $3)`,
+      [otherId, 'otro_tester', otherAddress]
+    );
+    const otherJwt = makeWalletToken(app, { id: otherId, stellar_address: otherAddress });
+    const res10a = await app.inject({
+      method: 'GET',
+      url: '/sign-requests/pending',
+      headers: { authorization: `Bearer ${otherJwt}` },
+    });
+    deepStrictEqual(JSON.parse(res10a.payload), []);
+    const res10b = await app.inject({
+      method: 'GET',
+      url: `/sign-requests/${pendingId}/details`,
+      headers: { authorization: `Bearer ${otherJwt}` },
+    });
+    strictEqual(res10b.statusCode, 404);
+    console.log('   ✓ Hidden from other wallets\n');
+
+    // ── 11. El destinatario lee el detalle; sin destinatario, cualquiera ─────
+    console.log('11. GET /sign-requests/:id/details for the wallet');
+    const res11 = await app.inject({
+      method: 'GET',
+      url: `/sign-requests/${pendingId}/details`,
+      headers: { authorization: `Bearer ${walletJwt}` },
+    });
+    strictEqual(res11.statusCode, 200);
+    strictEqual(JSON.parse(res11.payload).xdr, 'AAAAAGPendingForWallet==');
+    const res11b = await app.inject({
+      method: 'GET',
+      url: `/sign-requests/${expiredId}/details`,
+      headers: { authorization: `Bearer ${otherJwt}` },
+    });
+    strictEqual(res11b.statusCode, 200, 'a request without identifier is visible by id');
+    strictEqual(JSON.parse(res11b.payload).status, 'expired');
+    console.log('   ✓ Details for the wallet\n');
+
+    // ── 12. Sin sesion de la app no hay lista ───────────────────────────────
+    console.log('12. Pending list requires the wallet session');
+    const res12 = await app.inject({
+      method: 'GET',
+      url: '/sign-requests/pending',
+      headers: { authorization: `Bearer ${validDeviceToken}` },
+    });
+    strictEqual(res12.statusCode, 401);
+    console.log('   ✓ 401 with a device token\n');
+
     console.log('🎉 All Delegated Sign Request Tests Passed Successfully!\n');
   } finally {
     await app.close();

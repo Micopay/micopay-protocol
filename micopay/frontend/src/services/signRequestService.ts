@@ -19,6 +19,7 @@ export interface SignatureRequest {
   id: string;
   app_name: string;
   app_icon?: string;
+  instruction?: string | null;
   xdr: string;
   network_passphrase?: string;
   status: 'pending' | 'approved' | 'rejected' | 'expired';
@@ -35,12 +36,13 @@ export interface ResolveSignatureRequestResult {
 }
 
 /**
- * Fetch a single signature request by ID.
+ * Fetch a single signature request by ID. `/sign-requests/:id` es del
+ * dispositivo que la creo; la app lee `/details` con su sesion.
  */
 export async function getSignatureRequest(id: string, token?: string): Promise<SignatureRequest> {
   try {
     const config = token ? authHeaders(token) : {};
-    const res = await http.get(`/sign-requests/${id}`, config);
+    const res = await http.get(`/sign-requests/${id}/details`, config);
     return res.data;
   } catch (err: any) {
     throw toApiError(err);

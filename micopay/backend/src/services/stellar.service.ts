@@ -109,6 +109,9 @@ async function assertInvocationMatches(
   }
 }
 
+/** Espera de confirmacion por Horizon: 30 consultas, una por segundo (30 s). */
+export const confirmationPolling = { polls: 30, intervalMs: 1000 };
+
 /**
  * Poll Horizon for transaction confirmation.
  * Shared by every prepare/submit pair below.
@@ -123,8 +126,10 @@ async function pollForConfirmation(
   timeoutMessage: string,
 ): Promise<{ txHash: string }> {
   const horizonUrl = `${getHorizonUrl()}/transactions/${txHash}`;
-  for (let i = 0; i < 15; i++) {
-    await new Promise((r) => setTimeout(r, 2000));
+  // Stellar cierra un ledger cada ~5 s. Preguntar cada segundo avisa a la app
+  // en cuanto entra; antes, la espera fija de 2 s sumaba hasta 2 s de mas.
+  for (let i = 0; i < confirmationPolling.polls; i++) {
+    await new Promise((r) => setTimeout(r, confirmationPolling.intervalMs));
     try {
       const res = await fetch(horizonUrl, { signal: AbortSignal.timeout(5000) });
       if (res.ok) {
@@ -273,7 +278,7 @@ export async function submitLockTx(params: {
 }
 
 /** Espera de la confirmacion del lock. Mutable solo para las pruebas. */
-export const lockConfirmation = { polls: 15, intervalMs: 2000 };
+export const lockConfirmation = { polls: 30, intervalMs: 1000 };
 
 /**
  * Confirma el lock con `getTransaction` del RPC, el mismo nodo que lo recibio,
