@@ -41,13 +41,19 @@ Orden:
 
 ```bash
 cd micopay/contracts
-PLATFORM_WALLET=G... TOKEN=USDC bash deploy-mainnet.sh   # revisa la wallet y despliega con constructor
-PLATFORM_WALLET=G... TOKEN=XLM  bash deploy-mainnet.sh   # segunda instancia, para XLM
+NETWORK=PUBLIC WASM_HASH=<sha256 completo> PLATFORM_WALLET=G... TOKEN=USDC bash deploy-mainnet.sh
 ```
 
-Sin `PLATFORM_WALLET` el script se detiene. `ALLOW_HOT_PLATFORM_WALLET=1`
-conserva el comportamiento anterior (la comisión llega a `SOURCE`) y es solo
-para ensayos en testnet.
+- `NETWORK` va siempre explícita (`PUBLIC` o `TESTNET`).
+- Con `WASM_HASH` el script no compila ni sube nada: descarga el WASM que ya
+  está en la red, comprueba que tiene exactamente ese hash y despliega con
+  `--wasm-hash`. Sin `WASM_HASH`, compila `escrow/` y lo sube.
+- Al final lee la instancia y compara el hash del WASM, el admin, el SAC y la
+  wallet de comisiones. Si algo no coincide, falla y la instancia no se
+  registra.
+- Sin `PLATFORM_WALLET` el script se detiene. `ALLOW_HOT_PLATFORM_WALLET=1`
+  (la comisión llega a `SOURCE`) solo se acepta con `NETWORK=TESTNET`.
+- Prueba sin red ni fondos: `bash tests/deploy-mainnet.test.sh`.
 
 ## 2. Backend (dos servicios, la misma imagen)
 
