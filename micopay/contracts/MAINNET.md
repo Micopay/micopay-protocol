@@ -8,13 +8,13 @@ necesita fondos ya está hecho y probado (ver "Ensayo").
 | Qué | Valor |
 |---|---|
 | Cuenta de plataforma (mainnet) | `GBJBANDW2HTOTULIDH4CWSIEXXSGVTJTR2IFEIRJCQDX3NXDP63KQ6DK` (alias `micopay-platform-mainnet` del CLI `stellar`, solo en la PC de Eric). Despliega y es admin del contrato |
-| Wallet de comisiones (mainnet) | _pendiente: cuenta fría, ver "1. Contrato"_ |
+| Wallet de comisiones (mainnet) | `GAWD45BR2N5RAWURAYLUWZIGPFVD6QR4SVU3ZGK3G3HUE7H5E3KSBVFA` (con trustline de USDC) |
 | USDC (Circle) | `USDC:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN` |
 | SAC de USDC | `CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75` (verificado en cadena 2026-10-07) |
 | RPC | `https://mainnet.sorobanrpc.com` (respaldo: `https://soroban-rpc.mainnet.stellar.gateway.fm`, `https://rpc.lightsail.network`) |
 | SAC de XLM | `CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA` (derivado con el SDK) |
-| Escrow USDC (mainnet) | _pendiente: `TOKEN=USDC bash deploy-mainnet.sh`_ |
-| Escrow XLM (mainnet) | _pendiente: `TOKEN=XLM bash deploy-mainnet.sh`_ |
+| Escrow USDC (mainnet) | `CBEGY3H4JXQZV5ROWMD2BKT2F2FQPBCBTO6SLICHIOUPH2XTGRTNDPZL` (2026-12-07, WASM `33232d176277b79285eff074a02c7335906b70a2c6bdea82a1a81269c5a09122` por hash, tx `cd0132efcdbf79b9091536fac07534112f97059b2fb46d345572baa546c89074`) |
+| Escrow XLM (mainnet) | `CCM4E3DA6QKAQOJYHH5UQ3AFXIUVYDDTBWTPLKAHYJK6ASATVVZZP3KO` (mismo WASM) |
 
 ## 1. Contrato
 

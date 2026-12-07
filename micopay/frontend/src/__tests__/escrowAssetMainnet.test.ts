@@ -52,19 +52,27 @@ describe('VITE_ESCROW_ASSETS=USDC,XLM', () => {
   });
 });
 
-describe('build PUBLIC con USDC pedido antes de tener contrato en la lista', () => {
+describe('build PUBLIC con el contrato de USDC en la lista', () => {
   beforeEach(() => {
     vi.resetModules();
     vi.stubEnv('VITE_STELLAR_NETWORK', 'PUBLIC');
     vi.stubEnv('VITE_NETWORK_PASSPHRASE', 'Public Global Stellar Network ; September 2015');
-    vi.stubEnv('VITE_ESCROW_ASSETS', 'USDC,XLM');
-    vi.stubEnv('VITE_ESCROW_ASSET_CODE', 'USDC');
   });
   afterEach(() => vi.unstubAllEnvs());
 
-  it('solo ofrece XLM, el unico con contrato de mainnet en escrow-contracts.json', async () => {
+  it('con el .env de mainnet (XLM) sigue ofreciendo solo XLM', async () => {
+    vi.stubEnv('VITE_ESCROW_ASSETS', 'XLM');
+    vi.stubEnv('VITE_ESCROW_ASSET_CODE', 'XLM');
     const m = await import('../constants/escrowAssets');
     expect(m.ESCROW_ASSET_OPTIONS.filter((o) => o.enabled).map((o) => o.key)).toEqual(['stellar:XLM']);
     expect(m.DEFAULT_ESCROW_ASSET_KEY).toBe('stellar:XLM');
+  });
+
+  it('ofrece USDC cuando el .env lo pide', async () => {
+    vi.stubEnv('VITE_ESCROW_ASSETS', 'USDC,XLM');
+    vi.stubEnv('VITE_ESCROW_ASSET_CODE', 'USDC');
+    const m = await import('../constants/escrowAssets');
+    expect(m.ESCROW_ASSET_OPTIONS.filter((o) => o.enabled).map((o) => o.key)).toEqual(['stellar:XLM', 'stellar:USDC']);
+    expect(m.DEFAULT_ESCROW_ASSET_KEY).toBe('stellar:USDC');
   });
 });
