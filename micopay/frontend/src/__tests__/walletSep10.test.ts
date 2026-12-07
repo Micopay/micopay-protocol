@@ -15,7 +15,7 @@ const policy: WalletPolicy = {
   chainId: 'stellar:testnet',
   networkPassphrase: Networks.TESTNET,
   account: client.publicKey(),
-  allowedContracts: [],
+  catalog: [],
   now: 0,
   sep10SigningKey: server.publicKey(),
   sep10HomeDomain: HOME,

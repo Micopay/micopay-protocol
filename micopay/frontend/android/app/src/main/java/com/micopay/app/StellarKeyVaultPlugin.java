@@ -20,19 +20,13 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
-import org.stellar.sdk.Address;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import org.stellar.sdk.KeyPair;
 import org.stellar.sdk.Network;
 import org.stellar.sdk.StrKey;
 import org.stellar.sdk.Transaction;
-import org.stellar.sdk.operations.ChangeTrustOperation;
-import org.stellar.sdk.operations.InvokeHostFunctionOperation;
-import org.stellar.sdk.operations.Operation;
-import org.stellar.sdk.operations.PaymentOperation;
 import org.stellar.sdk.xdr.EnvelopeType;
-import org.stellar.sdk.xdr.HostFunctionType;
 import org.stellar.sdk.xdr.TransactionEnvelope;
 
 import java.nio.charset.StandardCharsets;
@@ -49,6 +43,9 @@ import javax.crypto.spec.GCMParameterSpec;
 
 @CapacitorPlugin(name = "StellarKeyVault")
 public class StellarKeyVaultPlugin extends Plugin {
+
+    private static final java.util.List<EscrowSigningPolicy.Entry> ESCROW_CATALOG =
+        EscrowSigningPolicy.parseCatalog(BuildConfig.ESCROW_CATALOG);
     private static final String KEYSTORE = "AndroidKeyStore";
     private static final String KEY_ALIAS = "micopay_stellar_seed_aes_v1";
     private static final String PREFS = "micopay_stellar_key_vault";
@@ -212,7 +209,7 @@ public class StellarKeyVaultPlugin extends Plugin {
             if (!keyPair.getAccountId().equals(transaction.getSourceAccount())) {
                 throw new IllegalArgumentException("La cuenta source no coincide con la llave protegida");
             }
-            validateSigningIntent(transaction, reason);
+            EscrowSigningPolicy.validate(transaction, keyPair.getAccountId(), reason, ESCROW_CATALOG);
             transaction.sign(keyPair);
             JSObject result = new JSObject();
             result.put("signedXdr", transaction.toEnvelopeXdr().toXdrBase64());
@@ -444,48 +441,6 @@ public class StellarKeyVaultPlugin extends Plugin {
         return "PUBLIC".equals(BuildConfig.STELLAR_NETWORK)
             ? Network.PUBLIC.getNetworkPassphrase()
             : Network.TESTNET.getNetworkPassphrase();
-    }
-
-    private void validateSigningIntent(Transaction transaction, String reason) {
-        Operation[] operations = transaction.getOperations();
-        if (operations.length != 1) {
-            throw new IllegalArgumentException("La intención debe contener exactamente una operación");
-        }
-        Operation operation = operations[0];
-        if ("payment".equals(reason)) {
-            if (!(operation instanceof PaymentOperation) && !(operation instanceof ChangeTrustOperation)) {
-                throw new IllegalArgumentException("La intención de pago contiene una operación no permitida");
-            }
-            return;
-        }
-        if ("lock".equals(reason) || "release".equals(reason) || "decline".equals(reason)
-            || "refund".equals(reason) || "report_paid".equals(reason)) {
-            if (!(operation instanceof InvokeHostFunctionOperation)) {
-                throw new IllegalArgumentException("La intención de escrow no invoca un contrato");
-            }
-            InvokeHostFunctionOperation invocation = (InvokeHostFunctionOperation) operation;
-            if (invocation.getHostFunction().getDiscriminant()
-                != HostFunctionType.HOST_FUNCTION_TYPE_INVOKE_CONTRACT) {
-                throw new IllegalArgumentException("La intención no es una llamada de contrato");
-            }
-            String functionName = new String(
-                invocation.getHostFunction().getInvokeContract().getFunctionName().getSCSymbol().getBytes(),
-                StandardCharsets.UTF_8
-            );
-            if (!reason.equals(functionName)) {
-                throw new IllegalArgumentException("El método del contrato no coincide con la intención aprobada");
-            }
-            EscrowSigningPolicy.requireAllowedContract(
-                Address.fromSCAddress(invocation.getHostFunction().getInvokeContract().getContractAddress()).toString(),
-                BuildConfig.ESCROW_CONTRACTS
-            );
-            EscrowSigningPolicy.requireArgumentCount(
-                functionName,
-                invocation.getHostFunction().getInvokeContract().getArgs().length
-            );
-            return;
-        }
-        throw new IllegalArgumentException("Esta intención todavía no está habilitada en el firmador nativo");
     }
 
     private interface ThrowingRunnable {

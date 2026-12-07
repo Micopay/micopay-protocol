@@ -1441,7 +1441,12 @@ function App() {
   }, [sessionUser?.token, activeTrade]);
 
   /** WP3: la operacion que ya existe para este agente y flujo, si la hay. */
-  const findReusableTrade = async (counterpartyId: string, tradeFlow: TradeFlow, token: string) => {
+  const findReusableTrade = async (
+    counterpartyId: string,
+    tradeFlow: TradeFlow,
+    token: string,
+    assetCode: string | undefined,
+  ) => {
     const pendingRetry = lockRetryRef.current;
     const retry = pendingRetry && pendingRetry.counterpartyId === counterpartyId && pendingRetry.flow === tradeFlow
       ? await getTrade(pendingRetry.tradeId, token).catch(() => null)
@@ -1449,7 +1454,8 @@ function App() {
     if (!retry || retry.status !== 'pending') lockRetryRef.current = null;
     const active = await getActiveTrades(token).catch(() => [] as TradeData[]);
     return pickReusableTrade({
-      retry, active, counterpartyId, flow: tradeFlow, amountMxn: activeAmount, acceptedOfferId: resumeOfferRef.current,
+      retry, active, counterpartyId, flow: tradeFlow, amountMxn: activeAmount, assetCode,
+      acceptedOfferId: resumeOfferRef.current,
     });
   };
 
@@ -1460,28 +1466,29 @@ function App() {
     setTradeLoading(true);
     setTradeError(null);
     try {
+      // WP-C: el codigo del activo elegido. Si la clave no existe en el
+      // catalogo no se envia nada y el servidor aplica su activo por defecto
+      // (ESCROW_ASSET); por eso tampoco se retoma ninguna operacion. Una opcion
+      // deshabilitada no se puede elegir en el selector.
+      const assetCode = getEscrowAssetOption(activeAssetKey)?.code;
       const forceNew = forceNewTradeRef.current;
       forceNewTradeRef.current = false;
       const { trade: reusable, conflict, offer } = forceNew
         ? { trade: null, conflict: null, offer: null }
-        : await findReusableTrade(counterpartyId, tradeFlow, sessionUser.token);
+        : await findReusableTrade(counterpartyId, tradeFlow, sessionUser.token, assetCode);
       if (offer) {
         // Se ofrece, no se decide por la persona: el segundo intento la acepta.
         resumeOfferRef.current = offer.id;
-        const message = i18n.t('activeTrade.resume', { amount: offer.amount_mxn });
+        const message = i18n.t('activeTrade.resume', { amount: offer.amount_mxn, asset: offer.asset_code ?? 'XLM' });
         setTradeError({ ...mapApiError(new Error(message)), message, action: 'retry', error: 'ACTIVE_TRADE_OFFER' });
         return false;
       }
       resumeOfferRef.current = null;
       if (conflict) {
-        const message = i18n.t('activeTrade.open', { amount: conflict.amount_mxn });
+        const message = i18n.t('activeTrade.open', { amount: conflict.amount_mxn, asset: conflict.asset_code ?? 'XLM' });
         setTradeError({ ...mapApiError(new Error(message)), message, error: 'ACTIVE_TRADE_OFFER' });
         return false;
       }
-      // WP-C: el codigo del activo elegido. Si la clave no existe en el
-      // catalogo no se envia nada y el servidor aplica su default (XLM); una
-      // opcion deshabilitada no se puede elegir en el selector.
-      const assetCode = getEscrowAssetOption(activeAssetKey)?.code;
       const trade = reusable ?? await createTrade(counterpartyId, activeAmount, sessionUser.token, tradeFlow, assetCode);
       setActiveTrade(trade);
 

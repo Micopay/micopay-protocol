@@ -1,6 +1,12 @@
 import axios from 'axios';
 import { extractApiErrorPayload, toApiError } from '../utils/apiError';
-import { signTransactionXdr } from '../lib/keystore';
+import { FeeBumpTransaction, TransactionBuilder, type Operation } from '@stellar/stellar-sdk';
+import { getPublicKey, signTransactionXdr } from '../lib/keystore';
+import { configuredNetworkPassphrase } from '../constants/escrowCatalog';
+import { decodeTransactionXdr, type DecodedPaymentDetails } from './transactionDecoder';
+import i18n from '../i18n';
+
+const tr = (key: string) => i18n.t(key);
 
 const BASE_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
 const http = axios.create({ baseURL: BASE_URL });
@@ -54,14 +60,53 @@ export async function getPendingSignatureRequests(token: string): Promise<Signat
 }
 
 /**
+ * Lo unico que una solicitud externa puede pedir firmar: un pago simple de esta
+ * cuenta, en la red del build, igual al que se mostro en pantalla. La red la
+ * fija el build; la que mande la solicitud solo puede coincidir con ella.
+ */
+export async function assertApprovablePayment(
+  xdr: string,
+  networkPassphrase: string | undefined,
+  shown: DecodedPaymentDetails | undefined,
+): Promise<string> {
+  const passphrase = configuredNetworkPassphrase();
+  if (networkPassphrase && networkPassphrase !== passphrase) throw new Error(tr('signatureApproval.errors.wrongNetwork'));
+
+  const parsed = TransactionBuilder.fromXDR(xdr, passphrase);
+  if (parsed instanceof FeeBumpTransaction || parsed.signatures.length !== 0) {
+    throw new Error(tr('signatureApproval.errors.notPayment'));
+  }
+  if (parsed.operations.length !== 1 || parsed.operations[0].type !== 'payment') {
+    throw new Error(tr('signatureApproval.errors.notPayment'));
+  }
+  const account = await getPublicKey();
+  const op = parsed.operations[0] as Operation.Payment;
+  if (!account || parsed.source !== account || (op.source && op.source !== account)) {
+    throw new Error(tr('signatureApproval.errors.otherAccount'));
+  }
+
+  const decoded = decodeTransactionXdr(xdr, passphrase);
+  if (!shown || decoded.type !== 'payment'
+    || decoded.destination !== shown.destination
+    || decoded.amount !== shown.amount
+    || decoded.assetCode !== shown.assetCode
+    || decoded.assetIssuer !== shown.assetIssuer) {
+    throw new Error(tr('signatureApproval.errors.changed'));
+  }
+  return passphrase;
+}
+
+/**
  * Resolve a signature request by approving (signing local XDR) or rejecting.
+ * `shown` es el pago que vio la persona; sin el, no se aprueba.
  */
 export async function resolveSignatureRequest(
   id: string,
   action: ResolveAction,
   xdr?: string,
   networkPassphrase?: string,
-  token?: string
+  token?: string,
+  shown?: DecodedPaymentDetails,
 ): Promise<ResolveSignatureRequestResult> {
   try {
     let signedXdr: string | undefined;
@@ -70,8 +115,8 @@ export async function resolveSignatureRequest(
       if (!xdr) {
         throw new Error('Transaction XDR is required for approval');
       }
-      const passphrase = networkPassphrase || 'Test SDF Network ; July 2015';
-      signedXdr = await signTransactionXdr(xdr, passphrase);
+      const passphrase = await assertApprovablePayment(xdr, networkPassphrase, shown);
+      signedXdr = await signTransactionXdr(xdr, passphrase, 'payment');
     }
 
     const payload = {

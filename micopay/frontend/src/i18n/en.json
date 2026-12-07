@@ -859,7 +859,11 @@
     "errors": {
       "fetchFailed": "Error loading signature request.",
       "approveFailed": "Could not approve the request.",
-      "rejectFailed": "Could not reject the request."
+      "rejectFailed": "Could not reject the request.",
+      "wrongNetwork": "The request is for another network.",
+      "notPayment": "Only simple payments can be approved.",
+      "otherAccount": "The request is not for your account.",
+      "changed": "The transaction does not match what was shown."
     }
   },
   "a11y": {
@@ -1293,8 +1297,8 @@
     "s2": "No real money moves: balances are simulated and the tokens have no value."
   },
   "activeTrade": {
-    "resume": "You already have an active ${{amount}} MXN trade with this agent. Confirm again to resume it, or create a new one.",
-    "open": "You already have an active ${{amount}} MXN trade with this agent. You can open it from your activity, or create a new one."
+    "resume": "You already have an active ${{amount}} MXN {{asset}} trade with this agent. Confirm again to resume it, or create a new one.",
+    "open": "You already have an active ${{amount}} MXN {{asset}} trade with this agent. You can open it from your activity, or create a new one."
   },
   "bankWithdraw": {
     "loadError": "We couldn't load your status",
@@ -1696,6 +1700,9 @@
     "fieldAmount": "escrow amount",
     "fieldPlatformFee": "platform fee",
     "argsChanged": "the participants, amounts or deadline were changed"
+  },
+  "escrowPolicy": {
+    "denied": "MicoPay will not sign this operation: it does not match an authorized escrow."
   },
   "walletRequestErrors": {
     "rejected": "Request rejected: {{detail}}",

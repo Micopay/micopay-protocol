@@ -481,7 +481,7 @@ export async function createTrade(
     amountMxn: number,
     callerToken: string,
     flow: TradeFlow = 'deposit',
-    /** WP-B: `asset_code` del escrow. Omitido -> el backend usa XLM. */
+    /** WP-B: `asset_code` del escrow. Omitido -> el backend usa su `ESCROW_ASSET` (o el primero desplegado). */
     assetCode?: string,
 ): Promise<TradeData> {
   try {
