@@ -352,7 +352,6 @@ export const config = {
   cancelCooldownMs: parseInt(process.env.CANCEL_COOLDOWN_MS || '300000', 10),
   merchantCancelPauseThreshold: parseInt(process.env.MERCHANT_CANCEL_PAUSE_THRESHOLD || '5', 10),
   merchantDisputePauseThreshold: parseInt(process.env.MERCHANT_DISPUTE_PAUSE_THRESHOLD || '3', 10),
-  adminApiKey: process.env.ADMIN_API_KEY || '',
 
   // Tiered KYC gate (#314) — audit-only (never blocks) until this is
   // explicitly enabled. The "no Level 0 for cash↔crypto" floor is a verified

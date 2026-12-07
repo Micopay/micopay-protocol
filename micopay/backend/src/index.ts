@@ -678,6 +678,15 @@ async function start() {
         'Skipping demo seed (set SEED_DEMO_DATA=true to enable)',
       );
     }
+    // La llave compartida de /admin ya no existe. Si la variable sigue en el
+    // entorno es un resto de configuración: se avisa para que se borre de SSM
+    // y de la task definition (el código ya no la lee).
+    if (process.env.ADMIN_API_KEY) {
+      app.log.warn(
+        { category: 'config' },
+        'ADMIN_API_KEY está definida pero ya no se usa: bórrala de SSM y de la task definition',
+      );
+    }
     await app.listen({ port: config.port, host: '0.0.0.0' });
     app.log.info({ category: 'http', port: config.port }, '🍄 Micopay MVP Backend running');
     app.log.info({ category: 'http', mockStellar: config.mockStellar }, `Mock Stellar: ${config.mockStellar ? 'ON (no on-chain verification)' : 'OFF (real Soroban RPC)'}`);
