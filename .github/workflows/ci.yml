@@ -55,6 +55,14 @@ jobs:
         run: npm run migrate
       - name: Tests de withTransaction (A1, PostgreSQL real) — BLOQUEANTE
         run: npm run test:with-transaction
+      - name: Tests de staff_members (A3, PostgreSQL real) — BLOQUEANTE
+        # Si una escritura sale de la transacción puede quedarse esperando un
+        # candado que tiene la propia transacción: mejor fallar que colgarse.
+        timeout-minutes: 5
+        run: npm run test:staff-members
+      - name: Tests de /api/admin con Cloudflare Access (A4, PostgreSQL real) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:admin-console-auth
       - name: Tests del listener de eventos — BLOQUEANTE
         run: npm run test:event-listener
       - name: Tests de eventos del escrow (B4, PostgreSQL real) — BLOQUEANTE
