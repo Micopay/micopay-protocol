@@ -895,7 +895,8 @@ export async function prepareLockTrade(
     const message = String(err?.message ?? '');
     const assetLabel = lockAssetLabel(trade.asset_code);
     // WP6: los errores del token (SAC) en la simulacion llegaban como 500.
-    // #13 es `TrustlineMissingError`; el escrow no tiene un #13 propio.
+    // #13 es `TrustlineMissingError` del token. El #13 del escrow
+    // (`PaymentReported`) solo sale de `refund`, nunca de `lock`.
     if (message.includes('Error(Contract, #13)')) {
       throw new AppError(
         'LOCK_TRUSTLINE_MISSING',
