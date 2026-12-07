@@ -21,3 +21,11 @@ describe('WP6: errores de bloqueo en USDC', () => {
     },
   );
 });
+
+describe('Ensayo F2: cuenta congelada por el emisor', () => {
+  it('muestra el mensaje del servidor y manda a soporte', () => {
+    const message = 'No se pueden liberar los fondos: una de las cuentas de USDC está congelada por el emisor.';
+    expect(mapApiError(lockError('ESCROW_ACCOUNT_FROZEN', message)))
+      .toMatchObject({ message, error: 'ESCROW_ACCOUNT_FROZEN', action: 'support', status: 422 });
+  });
+});

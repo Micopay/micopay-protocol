@@ -420,16 +420,6 @@ export async function createTrade(input: CreateTradeInput) {
     throw new NotFoundError('USER_NOT_FOUND', 'El usuario comprador no existe', 'Buyer not found');
   }
 
-  // El buyer del escrow es quien firma `release` y quien recibe el activo. Si
-  // no puede, la operacion vence y el contrato devuelve los fondos a quien
-  // bloqueo, despues de que el efectivo ya cambio de mano. Ver
-  // receiverReadiness.service.ts.
-  await assertReceiverCanReceive({
-    stellarAddress: buyer.stellar_address,
-    assetCode,
-    receiverIsCaller: buyerId === (request as any).user?.id,
-  });
-
   await validateAgainstMerchantLimits(providerId, amountMxn);
 
   // Generate HTLC secret
@@ -478,6 +468,18 @@ export async function createTrade(input: CreateTradeInput) {
   // XLM = ~1 563 pesos: el cliente entregaba 3.13 veces lo que valia.
   const conversion = await convertMxnToAsset(escrowAmountMxn, assetCode, request);
   const amountStroops = conversion.stroops;
+
+  // El buyer del escrow es quien firma `release` y quien recibe el activo. Si
+  // no puede, la operacion vence y el contrato devuelve los fondos a quien
+  // bloqueo, despues de que el efectivo ya cambio de mano. Va despues de la
+  // conversion para revisar tambien que su trustline tenga espacio para el
+  // monto. Ver receiverReadiness.service.ts.
+  await assertReceiverCanReceive({
+    stellarAddress: buyer.stellar_address,
+    assetCode,
+    receiverIsCaller: buyerId === (request as any).user?.id,
+    receiveStroops: BigInt(amountStroops),
+  });
 
   // Encrypt and store secret immediately (Option A from spec)
   const { encrypted, nonce } = encryptSecret(secret);
@@ -905,6 +907,8 @@ export async function prepareLockTrade(
         422,
       );
     }
+    const frozen = frozenTokenError(message, trade, 'lock');
+    if (frozen) throw frozen;
     if (!message.includes('Error(Contract, #10)')) throw err;
     // #10 es `TradeAlreadyExists` del escrow o `BalanceError` del token. Si el
     // escrow no conoce la operacion, es saldo.
@@ -918,6 +922,33 @@ export async function prepareLockTrade(
   }
 
   return { xdr: prepared.xdr, network_passphrase: prepared.networkPassphrase };
+}
+
+/**
+ * `Error(Contract, #11)` en la simulacion es `BalanceDeauthorizedError` del
+ * token: el emisor congelo una de las cuentas (el USDC de Circle es
+ * `auth_revocable`). El #11 del escrow (`AmountOverflow`) solo sale de sumar
+ * monto + comision, que no pasa con montos de hasta 50 000 MXN. Ensayo F2,
+ * testnet, 2026-12-06.
+ */
+export function frozenTokenError(
+  message: string,
+  trade: Record<string, any>,
+  action: 'lock' | 'release' | 'decline' | 'refund',
+): AppError | null {
+  if (!message.includes('Error(Contract, #11)')) return null;
+  const assetLabel = lockAssetLabel(trade.asset_code);
+  const userMessage = action === 'lock'
+    ? `Tu cuenta de ${assetLabel} está congelada por el emisor y no puede bloquear fondos.`
+    : action === 'release'
+      ? `No se pueden liberar los fondos: una de las cuentas de ${assetLabel} está congelada por el emisor. Los fondos siguen seguros en el escrow; contacta a soporte.`
+      : `No se pueden devolver los fondos: la cuenta de ${assetLabel} que bloqueó está congelada por el emisor. Los fondos siguen seguros en el escrow hasta que el emisor la libere; contacta a soporte.`;
+  return new AppError(
+    'ESCROW_ACCOUNT_FROZEN',
+    userMessage,
+    `${action} simulation for trade ${trade.id}: token balance is deauthorized (${message.slice(0, 120)})`,
+    422,
+  );
 }
 
 /** Nombre del activo para los mensajes; con emisor configurado, abreviado. */
@@ -1301,7 +1332,7 @@ export async function prepareReleaseTrade(request: FastifyRequest, tradeId: stri
     buyerAddress: buyer.stellar_address,
     tradeIdBytes,
     secretBytes,
-  });
+  }).catch((err) => { throw frozenTokenError(String(err?.message ?? ''), trade, 'release') ?? err; });
 
   return { xdr, network_passphrase: networkPassphrase };
 }
@@ -1501,7 +1532,7 @@ export async function prepareDeclineTrade(request: FastifyRequest, tradeId: stri
     contractId: escrowContractForTrade(trade),
     buyerAddress: buyer.stellar_address,
     tradeIdBytes,
-  });
+  }).catch((err) => { throw frozenTokenError(String(err?.message ?? ''), trade, 'decline') ?? err; });
 
   return { xdr, network_passphrase: networkPassphrase };
 }
@@ -2070,7 +2101,7 @@ export async function prepareRefundTrade(request: FastifyRequest, tradeId: strin
     contractId: escrowContractForTrade(trade),
     callerAddress: caller.stellar_address,
     tradeIdBytes,
-  });
+  }).catch((err) => { throw frozenTokenError(String(err?.message ?? ''), trade, 'refund') ?? err; });
   return { xdr, network_passphrase: networkPassphrase };
 }
 
