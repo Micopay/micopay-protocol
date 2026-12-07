@@ -1,4 +1,4 @@
-import db from './schema.js';
+import db, { type TxClient } from './schema.js';
 
 export interface TradeAuditEventInput {
   tradeId: string;
@@ -20,10 +20,11 @@ export interface TradeAuditEvent {
   occurred_at: string;
 }
 
-export async function insertTradeAuditEvent(input: TradeAuditEventInput): Promise<TradeAuditEvent> {
+/** `q`: el cliente de una transaccion (`withTransaction`) para guardarlo junto con su cambio. */
+export async function insertTradeAuditEvent(input: TradeAuditEventInput, q: Pick<TxClient, 'getOne'> = db): Promise<TradeAuditEvent> {
   const { tradeId, fromState, toState, actor, metadata = {}, requestId = null } = input;
 
-  const event = await db.getOne<TradeAuditEvent>(
+  const event = await q.getOne<TradeAuditEvent>(
     `INSERT INTO audit_log (trade_id, from_state, to_state, actor, metadata, request_id)
      VALUES ($1, $2, $3, $4, $5, $6)
      RETURNING id, trade_id, from_state, to_state, actor, metadata, request_id, occurred_at`,
