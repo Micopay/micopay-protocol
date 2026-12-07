@@ -72,6 +72,10 @@ jobs:
           npm run test:kyc-didit
       - name: Tests de flujo de operaciones (agente sin KYC vigente) — BLOQUEANTE
         run: npm run test:trade-flow
+      # La lista de pendientes y el detalle para la app usan JOIN e IN, que la
+      # base en memoria no interpreta.
+      - name: Tests de solicitudes de firma — BLOQUEANTE
+        run: npm run test:sign-requests
       # Al final: pausa a todos los agentes de la base sin KYC live.
       - name: Tests del cambio a Didit live (C0) — BLOQUEANTE
         run: npm run test:didit-cutover

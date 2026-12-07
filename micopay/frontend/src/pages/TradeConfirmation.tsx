@@ -36,6 +36,8 @@ export interface TradeConfirmationPageProps {
   onBack: () => void;
   onConfirm: () => Promise<boolean>;
   loading?: boolean;
+  /** Paso del bloqueo: esperando la firma o la confirmacion de Stellar. */
+  loadingPhase?: 'signing' | 'confirming' | null;
   errorMessage?: string | null;
   errorAction?: ApiErrorAction;
   /** Codigo del error; `ACTIVE_TRADE_OFFER` ofrece crear otra operacion. */
@@ -68,6 +70,7 @@ export default function TradeConfirmationPage({
   onBack,
   onConfirm,
   loading = false,
+  loadingPhase = null,
   errorMessage,
   errorAction,
   errorCode,
@@ -264,8 +267,19 @@ export default function TradeConfirmationPage({
           onClick={async () => { await onConfirm(); }}
           className="w-full rounded-sm bg-verde py-3.5 text-sm font-semibold text-on-primary hover:opacity-95 disabled:opacity-50 transition-opacity"
         >
-          {loading ? t('confirm.creating') : t('confirm.confirmBtn')}
+          {!loading
+            ? t('confirm.confirmBtn')
+            : loadingPhase === 'confirming'
+              ? t('confirm.confirmingOnChain')
+              : loadingPhase === 'signing'
+                ? t('confirm.waitingSignature')
+                : t('confirm.creating')}
         </button>
+        {loading && loadingPhase === 'confirming' && (
+          <p role="status" className="text-center text-xs text-on-surface-variant">
+            {t('confirm.confirmingHint')}
+          </p>
+        )}
 
         <button
           type="button"

@@ -508,6 +508,9 @@ export async function getTrade(
   return res.data.trade;
 }
 
+/** En que paso va el bloqueo, para que la pantalla diga que esta esperando. */
+export type LockPhase = 'signing' | 'confirming';
+
 /**
  * Locks the trade on-chain. The seller's own device key signs the lock()
  * call locally (the contract requires seller.require_auth()) — the backend
@@ -516,6 +519,7 @@ export async function getTrade(
 export async function lockTrade(
     tradeId: string,
     sellerToken: string,
+    onPhase?: (phase: LockPhase) => void,
 ): Promise<{ status?: TradeState; lock_tx_hash: string }> {
   const trade = await getTrade(tradeId, sellerToken);
   const prepareRes = await http.post(
@@ -534,9 +538,13 @@ export async function lockTrade(
   let signedXdr: string | undefined;
   if (!('mock' in prepared)) {
     await validatePreparedEscrowTx(prepared.xdr, prepared.network_passphrase, trade, 'lock');
+    onPhase?.('signing');
     signedXdr = await signTransactionXdr(prepared.xdr, prepared.network_passphrase, 'lock');
   }
 
+  // El servidor responde cuando Stellar confirma: unos segundos (un ledger
+  // cierra cada ~5 s). Sin avisarlo, la pantalla parecia colgada.
+  onPhase?.('confirming');
   const res = await http.post(
       `/trades/${tradeId}/lock`,
       signedXdr ? { signed_xdr: signedXdr } : {},

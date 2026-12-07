@@ -140,6 +140,7 @@
     "successTitle": "Payment sent!",
     "successSubtitle": "You sent {{amount}} {{asset}}",
     "errorTitle": "Transfer failed",
+    "pendingTitle": "Payment processing",
     "viewExplorer": "View on explorer",
     "done": "Done",
     "retry": "Retry",
@@ -368,7 +369,7 @@
     "tradeId": "Trade ID",
     "verifiedOnchain": "🔒 <strong>Verified on-chain.</strong> The information was validated by the server. It does not show raw QR data.",
     "resumedTrade": "You had already confirmed delivery for this trade. You can continue where you left off without handing over cash again.",
-    "releasing": "Releasing…",
+    "releasing": "Releasing on Stellar…",
     "releaseFunds": "I handed over the cash · release funds",
     "fundsReleased": "Funds released. The on-chain receipt is above.",
     "qrVerificationError": "Error verifying QR",
@@ -537,6 +538,9 @@
     "available": "available",
     "exceedsWarning": "Total effective cost ({{pct}}%) exceeds the recommended {{maxPct}}%. Review before confirming, or go back to the map to pick another offer.",
     "creating": "Creating trade…",
+    "waitingSignature": "Waiting for your signature…",
+    "confirmingOnChain": "Confirming on Stellar…",
+    "confirmingHint": "It usually takes a few seconds. Don’t close this screen.",
     "confirmBtn": "Confirm",
     "chooseAnotherAgent": "Choose another agent",
     "cancel": "Cancel",
@@ -1094,7 +1098,7 @@
       "unknown": "Unknown status"
     },
     "expiresIn": "Expires in",
-    "locking": "Locking…",
+    "locking": "Locking on Stellar…",
     "confirming": "Confirming…",
     "cancelling": "Cancelling…",
     "releasing": "Releasing…",
@@ -1560,7 +1564,9 @@
     "noTrust": "The recipient doesn't accept {{code}} yet (their trustline is missing).",
     "noDest": "The destination account doesn't exist or isn't activated on the network.",
     "underfunded": "Insufficient balance for this transfer (remember the network reserve).",
-    "submitFailed": "The payment couldn't be sent. Check your connection and try again."
+    "submitFailed": "The payment couldn't be sent. Check your connection and try again.",
+    "pending": "Your payment is still processing: Stellar hasn’t confirmed it yet. Check your history in a moment before sending it again.",
+    "trustlinePending": "Stellar hasn’t confirmed the {{code}} activation yet. Check again in a moment before retrying."
   },
   "escrowLockErrors": {
     "notLockable": "This operation uses an asset the app can't lock yet."

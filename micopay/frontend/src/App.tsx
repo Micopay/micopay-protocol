@@ -73,6 +73,7 @@ import {
   getAuthToken,
   getCurrentUser,
   lockTrade,
+  type LockPhase,
   setAvailability,
   registerPushToken,
   notifyPaymentSent,
@@ -160,6 +161,8 @@ export interface AppCtx {
   /** WP-C: activo elegido en la pantalla de monto (clave de ESCROW_ASSET_OPTIONS). */
   activeAssetKey: string;
   tradeLoading: boolean;
+  /** Paso del bloqueo en curso (firma o confirmacion en Stellar). */
+  tradePhase: LockPhase | null;
   tradeError: MappedApiError | null;
   flow: Flow;
   devicePublicKey: string | null;
@@ -425,7 +428,7 @@ function MapRoute() {
 function ConfirmRoute() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { handleOfferSelected, handleDepositOfferSelected, tradeLoading, tradeError, clearTradeError, activeAssetKey, allowNewTrade } =
+  const { handleOfferSelected, handleDepositOfferSelected, tradeLoading, tradePhase, tradeError, clearTradeError, activeAssetKey, allowNewTrade } =
     useAppCtx();
   const state = location.state as {
     merchantName: string;
@@ -468,6 +471,7 @@ function ConfirmRoute() {
       nearbyCount={state.nearbyCount}
       assetKey={activeAssetKey}
       loading={tradeLoading}
+      loadingPhase={tradePhase}
       errorMessage={tradeError?.message ?? null}
       errorAction={tradeError?.action}
       errorCode={tradeError?.error}
@@ -1215,6 +1219,7 @@ function App() {
   const [activeAmount, setActiveAmount] = useState(500);
   const [activeAssetKey, setActiveAssetKey] = useState(DEFAULT_ESCROW_ASSET_KEY);
   const [tradeLoading, setTradeLoading] = useState(false);
+  const [tradePhase, setTradePhase] = useState<LockPhase | null>(null);
   const [tradeError, setTradeError] = useState<MappedApiError | null>(null);
   const [pendingSellerId, setPendingSellerId] = useState<string | null>(null);
   // CASH-1 (#372): the retried value is the product flow, not the escrow role.
@@ -1505,7 +1510,7 @@ function App() {
       // dinero el que se bloquea. En deposito bloquea el agente, no ella.
       if (tradeFlow === 'cashout' && trade.status === 'pending') {
         try {
-          const locked = await lockTrade(trade.id, sessionUser.token);
+          const locked = await lockTrade(trade.id, sessionUser.token, setTradePhase);
           lockRetryRef.current = null;
           setActiveTrade((prev) => (prev ? { ...prev, ...locked } : prev));
           if (locked.lock_tx_hash) setLockTxHash(locked.lock_tx_hash);
@@ -1538,6 +1543,7 @@ function App() {
       return false;
     } finally {
       setTradeLoading(false);
+      setTradePhase(null);
     }
   };
 
@@ -1649,6 +1655,7 @@ function App() {
     activeAmount,
     activeAssetKey,
     tradeLoading,
+    tradePhase,
     tradeError,
     flow,
     devicePublicKey,
