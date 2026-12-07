@@ -150,6 +150,20 @@ export function mapApiError(err: unknown): MappedApiError {
       };
     }
 
+    // Ensayo F2: el emisor del token congelo una cuenta. Reintentar no sirve y
+    // los fondos siguen en el escrow: el servidor dice cual paso fallo.
+    if (error === 'ESCROW_ACCOUNT_FROZEN') {
+      const serverMessage = typeof (err.response?.data as { message?: unknown } | undefined)?.message === 'string'
+        ? (err.response?.data as { message: string }).message
+        : message;
+      return {
+        message: serverMessage,
+        error,
+        action: 'support',
+        status,
+      };
+    }
+
     if (!err.response) {
       return {
         message: tr('apiErrorText.offline'),

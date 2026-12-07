@@ -1,3 +1,5 @@
+import { creatingEscrowFor } from './escrowCatalog';
+
 /**
  * WP-B del plan de selector de activo (docs/PLAN_SELECTOR_ACTIVO_2026-09-14.md).
  *
@@ -42,14 +44,18 @@ export interface EscrowAssetOption {
  * `ESCROW_CONTRACTS` en el backend (una instancia del contrato por activo).
  * `VITE_ESCROW_ASSETS=USDC,XLM`; sin ella, solo `VITE_ESCROW_ASSET_CODE`.
  * El default es `VITE_ESCROW_ASSET_CODE` (el primero de la lista si falta).
+ *
+ * Ademas, el activo necesita un contrato que cree operaciones en la lista fija
+ * (`escrow-contracts.json`): sin el, la app no lo ofrece aunque el `.env` lo
+ * pida, porque despues no lo firmaria.
  */
 const DEPLOYED_ESCROW_ASSETS = (
   import.meta.env.VITE_ESCROW_ASSETS || import.meta.env.VITE_ESCROW_ASSET_CODE || 'XLM'
 )
   .split(',')
   .map((c: string) => c.trim().toUpperCase())
-  .filter(Boolean);
-const DEFAULT_CODE = (import.meta.env.VITE_ESCROW_ASSET_CODE || DEPLOYED_ESCROW_ASSETS[0]).toUpperCase();
+  .filter((c: string) => c && creatingEscrowFor(c) !== undefined);
+const DEFAULT_CODE = (import.meta.env.VITE_ESCROW_ASSET_CODE || DEPLOYED_ESCROW_ASSETS[0] || '').toUpperCase();
 const DEPLOYED_ESCROW_ASSET = DEPLOYED_ESCROW_ASSETS.includes(DEFAULT_CODE) ? DEFAULT_CODE : DEPLOYED_ESCROW_ASSETS[0];
 
 function isDeployed(network: EscrowNetwork, code: string): boolean {

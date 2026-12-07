@@ -1,0 +1,56 @@
+{
+  "_comment": "Escrows de MicoPay que la app acepta firmar. Lo leen Vite (frontend/src/constants/escrowCatalog.ts) y Gradle (android/app/build.gradle). Cada entrada fija red + activo + emisor + SAC + contrato. create=true: se pueden crear operaciones nuevas (lock); create=false: solo se cierran las que ya existen. Cambiar este archivo exige un PR. Verificado en cadena el 2026-12-06 (TokenId de cada instancia); la de USDC de mainnet, el 2026-12-07. Estar aqui no basta para ofrecer un activo: tambien tiene que estar en VITE_ESCROW_ASSETS.",
+  "PUBLIC": [
+    {
+      "contract": "CCM4E3DA6QKAQOJYHH5UQ3AFXIUVYDDTBWTPLKAHYJK6ASATVVZZP3KO",
+      "asset": "XLM",
+      "issuer": null,
+      "sac": "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA",
+      "create": true
+    },
+    {
+      "contract": "CBEGY3H4JXQZV5ROWMD2BKT2F2FQPBCBTO6SLICHIOUPH2XTGRTNDPZL",
+      "asset": "USDC",
+      "issuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
+      "sac": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+      "create": true
+    }
+  ],
+  "TESTNET": [
+    {
+      "contract": "CALS46FVLSLLPASFHAZVRCSQCUFUSKW64547L6OUDLLPEORKNCXDUDH3",
+      "asset": "USDC",
+      "issuer": "GADK7SUS7NHIGERQBKF7R67A5DNIEFWG4YKNHLTQM5JN4KP2QISMJSHG",
+      "sac": "CCVAWF4XCJ5DLXHOFGO4TDEQBR6VJTIE5JYCZTXHCDULZ4XYH4GCVD23",
+      "create": true
+    },
+    {
+      "contract": "CCX5E4ALJ5J5ZUOW7ZKXYDJ23ZREKDWYR6JR62NBOSTHUQ3LIGKG6GU4",
+      "asset": "XLM",
+      "issuer": null,
+      "sac": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "create": true
+    },
+    {
+      "contract": "CDUI253FSVVVXUBI4SU3PEQIDNCYWGABGUOCRBIINRCJ4SJ5XVKWYGAX",
+      "asset": "USDC",
+      "issuer": "GADK7SUS7NHIGERQBKF7R67A5DNIEFWG4YKNHLTQM5JN4KP2QISMJSHG",
+      "sac": "CCVAWF4XCJ5DLXHOFGO4TDEQBR6VJTIE5JYCZTXHCDULZ4XYH4GCVD23",
+      "create": false
+    },
+    {
+      "contract": "CBFDXYUPL4Q37JP3JD6JHFG6BQGNG6VOTTGMBTTPE5TYDHOVRY5UNQWE",
+      "asset": "XLM",
+      "issuer": null,
+      "sac": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "create": false
+    },
+    {
+      "contract": "CB4M5777YFQWKGDUULCX5W6PXEDJSJARDTMH4VV6FXC4W4UPANALO3HZ",
+      "asset": "XLM",
+      "issuer": null,
+      "sac": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "create": false
+    }
+  ]
+}

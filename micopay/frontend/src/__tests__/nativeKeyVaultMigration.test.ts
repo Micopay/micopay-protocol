@@ -1,4 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+/** Un `lock` real de los vectores compartidos: la firma ahora decodifica y revisa el XDR. */
+const VECTORS = readFileSync(join(__dirname, '../../android/app/src/test/resources/escrowSigningVectors.txt'), 'utf8')
+  .split(/\r?\n/).map((line) => line.split('\t'));
+const SIGNER = VECTORS.find(([kind]) => kind === 'signer')![1];
+const LOCK_XDR = VECTORS.find(([, , name]) => name === 'lock_source_credentials')![3];
 
 const mocks = vi.hoisted(() => ({
   status: vi.fn(),
@@ -125,15 +133,15 @@ describe('Android native key vault migration', () => {
   });
 
   it('delegates transaction signing to native code without the JavaScript presence gate', async () => {
-    mocks.status.mockResolvedValue({ exists: true, publicKey: 'G_NATIVE', securityLevel: 'tee' });
+    mocks.status.mockResolvedValue({ exists: true, publicKey: SIGNER, securityLevel: 'tee' });
     mocks.readJSON.mockResolvedValue(null);
     mocks.signTransaction.mockResolvedValue({ signedXdr: 'SIGNED_XDR' });
     const { signTransactionXdr } = await freshKeystore();
 
-    await expect(signTransactionXdr('UNSIGNED_XDR', 'Test SDF Network ; September 2015', 'lock'))
+    await expect(signTransactionXdr(LOCK_XDR, 'Test SDF Network ; September 2015', 'lock'))
       .resolves.toBe('SIGNED_XDR');
     expect(mocks.signTransaction).toHaveBeenCalledWith({
-      xdr: 'UNSIGNED_XDR',
+      xdr: LOCK_XDR,
       networkPassphrase: 'Test SDF Network ; September 2015',
       reason: 'lock',
     });
@@ -144,5 +152,15 @@ describe('Android native key vault migration', () => {
   it('refuses the internal seed export route on Android', async () => {
     const { exportSecretKey } = await freshKeystore();
     await expect(exportSecretKey()).rejects.toThrow(/no se puede exportar/i);
+  });
+
+  it('does not reach the native signer for a contract outside the catalog', async () => {
+    mocks.status.mockResolvedValue({ exists: true, publicKey: SIGNER, securityLevel: 'tee' });
+    mocks.readJSON.mockResolvedValue(null);
+    const foreign = VECTORS.find(([, , name]) => name === 'contract_not_in_catalog')![3];
+    const { signTransactionXdr } = await freshKeystore();
+
+    await expect(signTransactionXdr(foreign, 'Test SDF Network ; September 2015', 'release')).rejects.toThrow();
+    expect(mocks.signTransaction).not.toHaveBeenCalled();
   });
 });

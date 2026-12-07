@@ -94,6 +94,82 @@ async function main() {
     strictEqual(evaluateReceiverAccount(account('2', { liabilities: '0.95' }), 'XLM').ready, false);
   });
 
+  // Ensayo F2 (testnet, 2026-12-06): con la trustline ya creada, el `lock`
+  // pasa y el `release` falla en el token si esta congelada o sin espacio.
+  const ISSUER = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
+  const withLine = (line: Record<string, unknown>, more: Record<string, unknown>[] = []) => ({
+    balances: [
+      { asset_type: 'credit_alphanum4', asset_code: 'USDC', asset_issuer: ISSUER, balance: '0', limit: '922337203685.4775807', is_authorized: true, ...line },
+      ...more,
+      { asset_type: 'native', balance: '5', selling_liabilities: '0' },
+    ],
+    subentry_count: 1 + more.length,
+  });
+
+  await test('F2: trustline congelada por el emisor no esta lista', () => {
+    const r = evaluateReceiverAccount(withLine({ is_authorized: false }), 'USDC', ISSUER, 1n);
+    strictEqual(r.ready, false);
+    strictEqual(!r.ready && r.reason, 'trustline_frozen');
+  });
+
+  await test('F2: limite sin espacio para el monto no esta listo', () => {
+    // limite 0.5, recibe 1.0 (10 000 000 stroops)
+    const r = evaluateReceiverAccount(withLine({ limit: '0.5000000' }), 'USDC', ISSUER, 10_000_000n);
+    strictEqual(r.ready, false);
+    strictEqual(!r.ready && r.reason, 'trustline_limit');
+  });
+
+  await test('F2: el espacio descuenta saldo y buying liabilities, al stroop', () => {
+    const line = { limit: '10.0000000', balance: '8.9500000', buying_liabilities: '0.0499999' };
+    // espacio = 10 - 8.95 - 0.0499999 = 1.0000001
+    strictEqual(evaluateReceiverAccount(withLine(line), 'USDC', ISSUER, 10_000_001n).ready, true);
+    strictEqual(evaluateReceiverAccount(withLine(line), 'USDC', ISSUER, 10_000_002n).ready, false);
+  });
+
+  await test('F2: sin monto solo se revisa la autorizacion', () => {
+    strictEqual(evaluateReceiverAccount(withLine({ limit: '0.0000001' }), 'USDC', ISSUER).ready, true);
+  });
+
+  await test('F2: sin emisor configurado basta una trustline del codigo que pueda recibir', () => {
+    const other = { asset_type: 'credit_alphanum4', asset_code: 'USDC', asset_issuer: 'GOTHER', balance: '0', limit: '100', is_authorized: true };
+    const acc = withLine({ is_authorized: false }, [other]);
+    strictEqual(evaluateReceiverAccount(acc, 'USDC', undefined, 1n).ready, true);
+    // con el emisor de Circle configurado, la otra no cuenta
+    strictEqual(evaluateReceiverAccount(acc, 'USDC', ISSUER, 1n).ready, false);
+  });
+
+  await test('F2: XLM no revisa trustlines', () => {
+    strictEqual(evaluateReceiverAccount(withLine({ is_authorized: false }), 'XLM', undefined, 1n).ready, true);
+  });
+
+  console.log('token congelado (#11)');
+  const { frozenTokenError } = await import('../services/trade.service.js');
+  const trade = { id: 't-1', asset_code: 'USDC' };
+  const sim = 'HostError: Error(Contract, #11)';
+
+  await test('#11 en la simulacion se explica como cuenta congelada', () => {
+    for (const action of ['lock', 'release', 'decline', 'refund'] as const) {
+      const err = frozenTokenError(sim, trade, action);
+      ok(err, action);
+      strictEqual(err!.code, 'ESCROW_ACCOUNT_FROZEN');
+      strictEqual(err!.httpStatus, 422);
+      ok(err!.userMessage.includes('congelada'), action);
+    }
+  });
+
+  await test('otros errores no se tocan', () => {
+    strictEqual(frozenTokenError('HostError: Error(Contract, #10)', trade, 'lock'), null);
+    strictEqual(frozenTokenError('Error(Contract, #1)', trade, 'release'), null);
+  });
+
+  await test('mensaje del agente con trustline congelada', () => {
+    const r = evaluateReceiverAccount(withLine({ is_authorized: false }), 'USDC', ISSUER, 1n);
+    ok(!r.ready);
+    const err = new ReceiverNotReadyError(r as any, false);
+    ok(err.userMessage.includes('agente') && err.userMessage.includes('USDC'));
+    ok(new ReceiverNotReadyError(r as any, true).userMessage.includes('congelada'));
+  });
+
   console.log('assertReceiverCanReceive');
   const savedMock = config.mockStellar;
   (config as any).mockStellar = false;

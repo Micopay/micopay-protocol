@@ -859,7 +859,11 @@
     "errors": {
       "fetchFailed": "Error al consultar la solicitud de firma.",
       "approveFailed": "No se pudo aprobar la solicitud.",
-      "rejectFailed": "No se pudo rechazar la solicitud."
+      "rejectFailed": "No se pudo rechazar la solicitud.",
+      "wrongNetwork": "La solicitud es de otra red.",
+      "notPayment": "Solo se pueden aprobar pagos simples.",
+      "otherAccount": "La solicitud no es de tu cuenta.",
+      "changed": "La transacción no coincide con la que se mostró."
     }
   },
   "a11y": {
@@ -1293,8 +1297,8 @@
     "s2": "No se mueve dinero real: los saldos son simulados y los tokens no tienen valor."
   },
   "activeTrade": {
-    "resume": "Ya tienes una operación activa de ${{amount}} MXN con este agente. Confirma de nuevo para retomarla, o crea otra.",
-    "open": "Ya tienes una operación activa de ${{amount}} MXN con este agente. Puedes abrirla desde tu actividad, o crear otra."
+    "resume": "Ya tienes una operación activa de ${{amount}} MXN en {{asset}} con este agente. Confirma de nuevo para retomarla, o crea otra.",
+    "open": "Ya tienes una operación activa de ${{amount}} MXN en {{asset}} con este agente. Puedes abrirla desde tu actividad, o crear otra."
   },
   "bankWithdraw": {
     "loadError": "No pudimos cargar tu estado",
@@ -1696,6 +1700,9 @@
     "fieldAmount": "monto del escrow",
     "fieldPlatformFee": "comisión de plataforma",
     "argsChanged": "los participantes, montos o plazo fueron cambiados"
+  },
+  "escrowPolicy": {
+    "denied": "MicoPay no firma esta operación: no corresponde a un escrow autorizado."
   },
   "walletRequestErrors": {
     "rejected": "Solicitud rechazada: {{detail}}",
