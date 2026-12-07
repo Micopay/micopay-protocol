@@ -26,6 +26,7 @@ import {
   createAccessVerifier,
   type AccessVerifier,
 } from '../lib/cfAccess.js';
+import { adminTradesRoutes, adminAgentsRoutes } from './adminConsoleData.js';
 import type { StaffMember } from '../services/staff.service.js';
 
 declare module 'fastify' {
@@ -135,4 +136,9 @@ export async function adminConsoleRoutes(app: FastifyInstance, opts: AdminConsol
       permissions: [...MVP_PERMISSIONS],
     };
   });
+
+  // Cada línea registra su plugin aquí: heredan la autenticación, `no-store`
+  // y el manejador de errores de este contexto.
+  await app.register(adminTradesRoutes);
+  await app.register(adminAgentsRoutes);
 }
