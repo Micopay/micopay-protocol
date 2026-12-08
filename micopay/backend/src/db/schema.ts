@@ -19,6 +19,7 @@ const mem: Record<string, any[]> = {
   trade_disputes: [],
   compliance_alerts: [],
   compliance_filings: [],
+  compliance_filings_net: [],
   device_keys: [],
   sign_requests: [],
   trade_claim_tokens: [],
@@ -240,7 +241,7 @@ function memQuery(sql: string, params: any[] = []): any[] {
     if (!tableMatch) return [];
     const tableName = tableMatch[1].toLowerCase();
 
-    if (["platform_risk_events", "compliance_alerts", "compliance_filings"].includes(tableName)) {
+    if (["platform_risk_events", "compliance_alerts", "compliance_filings", "compliance_filings_net"].includes(tableName)) {
       throw new Error("Updates and deletions are not allowed on this table (append-only compliance data).");
     }
     const setStr = tableMatch[2];
@@ -267,7 +268,7 @@ function memQuery(sql: string, params: any[] = []): any[] {
     if (!tableMatch) return [];
     const tableName = tableMatch[1].toLowerCase();
 
-    if (["platform_risk_events", "compliance_alerts", "compliance_filings"].includes(tableName)) {
+    if (["platform_risk_events", "compliance_alerts", "compliance_filings", "compliance_filings_net"].includes(tableName)) {
       throw new Error("Updates and deletions are not allowed on this table (append-only compliance data).");
     }
     const whereStr = tableMatch[2];

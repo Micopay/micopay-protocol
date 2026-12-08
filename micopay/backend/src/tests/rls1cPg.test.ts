@@ -307,6 +307,15 @@ async function main(): Promise<void> {
       '42501', 'el runtime no crea eventos sin red');
     strictEqual(await code(pub.query('SELECT 1 FROM record_network_attribution')), '42501', 'ni lee las atribuciones');
     strictEqual(await code(pub.query('SELECT 1 FROM compliance_filings')), '42501', 'la tabla vieja de informes ya no es suya');
+    // Lo que escribe generateMonthlyFiling (compliance.service.ts).
+    const filing = (p: pg.Pool, network: string) => p.query(
+      `INSERT INTO compliance_filings_net (network, period_start, period_end, filing_type, report_data, is_zero_report)
+       VALUES ($1, '2026-11-01', '2026-12-01', 'monthly_sat', '{}', true)`, [network]);
+    await filing(pub, 'public');
+    await filing(test, 'testnet');
+    strictEqual(await code(filing(test, 'public')), '42501', 'un informe no se escribe en la otra red');
+    deepStrictEqual((await pub.query('SELECT network FROM compliance_filings_net')).rows, [{ network: 'public' }]);
+    deepStrictEqual((await test.query('SELECT network FROM compliance_filings_net')).rows, [{ network: 'testnet' }]);
     console.log('   ✓\n');
 
     console.log('7. El dueño sin política ve cero filas (FORCE)');
