@@ -20,6 +20,13 @@ export async function getEventCursor(contractId: string): Promise<number> {
  */
 export async function setEventCursor(contractId: string, ledger: number): Promise<void> {
   if (pool) {
+    // Puente hasta el corte 1C: un cursor anterior a la red por fila (NULL)
+    // chocaría con la PK vieja `(contract_id)`. El ID de un contrato depende
+    // de la red, así que el proceso que lo escucha es de esa red y lo adopta.
+    await db.execute(
+      'UPDATE event_cursor SET network = $2 WHERE contract_id = $1 AND network IS NULL',
+      [contractId, rowNetwork()],
+    );
     await db.execute(
       // La red va explícita y en la llave: con RLS, un conflicto con la fila
       // de otra red no se puede ver ni actualizar (plan de testnet, 1C).

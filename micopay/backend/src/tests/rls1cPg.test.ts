@@ -9,14 +9,17 @@
  * - INSERT y reetiquetado ajenos, y upsert sobre una operación ajena: 42501.
  * - Una hija que apunta a la operación de la otra red: 23503 (FK compuesta).
  * - Cambiar parámetros de sesión no cambia nada.
- * - El trigger de reservas KYC solo toca la red de la operación.
+ * - El upsert propio cancela la operación y libera sus dos reservas; el
+ *   trigger de reservas KYC solo toca la red de la operación.
  * - Llaves con red: el mismo contrato, tx o mes en las dos redes no choca.
  * - Eventos de la persona: se ven por su red o su atribución vigente; sin
  *   atribución, ocultos.
  * - El dueño, sin política, ve cero filas (FORCE).
  * - El aislamiento se mantiene entre conexiones del pool y al reconectar.
+ * - Puente: el escritor del cursor adopta un cursor viejo sin red.
  *
- * NECESITA POSTGRESQL REAL (crea y borra su base y sus roles):
+ * NECESITA UN POSTGRESQL DESECHABLE: los roles son del clúster, no de la
+ * base. Se niega a correr si alguno de sus roles ya existe:
  *
  *   ADMIN_DATABASE_URL=postgres://postgres:x@localhost:5432/postgres npm run test:rls-1c-pg
  */
@@ -75,18 +78,26 @@ async function code(p: Promise<unknown>): Promise<string> {
 
 const ids = (rows: Array<{ id: string }>) => rows.map((r) => r.id).sort();
 
+// Lo que escribe setEventCursor (db/event-cursor.model.ts), con el puente.
+async function setCursor(p: pg.Pool, network: string, contract: string, ledger: number): Promise<void> {
+  await p.query('UPDATE event_cursor SET network = $2 WHERE contract_id = $1 AND network IS NULL', [contract, network]);
+  await p.query(
+    `INSERT INTO event_cursor (network, contract_id, last_ledger, updated_at) VALUES ($3, $1, $2, NOW())
+     ON CONFLICT (network, contract_id) DO UPDATE SET last_ledger = EXCLUDED.last_ledger, updated_at = NOW()`,
+    [contract, ledger, network]);
+}
+
 async function main(): Promise<void> {
-  await withClient(admin!, (c) => c.query(`CREATE DATABASE ${DB}`));
   const created: string[] = [];
   await withClient(admin!, async (c) => {
+    const existing = await c.query('SELECT rolname FROM pg_roles WHERE rolname = ANY($1)', [ROLES]);
+    if (existing.rowCount) {
+      throw new Error(`Ya existen ${existing.rows.map((r) => r.rolname).join(', ')}: usa un PostgreSQL desechable.`);
+    }
+    await c.query(`CREATE DATABASE ${DB}`);
     for (const role of ROLES) {
-      const { rowCount } = await c.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [role]);
-      if (!rowCount) {
-        await c.query(`CREATE ROLE ${role} LOGIN PASSWORD '${PW}'`);
-        created.push(role);
-      } else {
-        await c.query(`ALTER ROLE ${role} LOGIN PASSWORD '${PW}'`);
-      }
+      await c.query(`CREATE ROLE ${role} LOGIN PASSWORD '${PW}'`);
+      created.push(role);
     }
   });
 
@@ -101,6 +112,8 @@ async function main(): Promise<void> {
     // solo SELECT/INSERT en las de solo inserción y solo leen la versión.
     const T = { pub: randomUUID(), test: randomUUID(), unv: randomUUID(), pub2: randomUUID() };
     const ev = { pub: randomUUID(), test: randomUUID(), global: randomUUID(), attTest: randomUUID(), none: randomUUID() };
+    const alert = { global: randomUUID(), none: randomUUID() };
+    const OLD_CONTRACT = 'C'.padEnd(56, 'B');
     let seller = '';
     let buyer = '';
     await withClient(urlFor(), async (c) => {
@@ -124,7 +137,7 @@ async function main(): Promise<void> {
         await c.query(`GRANT SELECT ON schema_migrations TO ${role}`);
       }
       await c.query(`GRANT USAGE ON SCHEMA public TO micopay_quarantine_ro`);
-      await c.query(`GRANT SELECT ON trades TO micopay_quarantine_ro`);
+      await c.query(`GRANT SELECT ON trades, trade_messages TO micopay_quarantine_ro`);
 
       // Histórico antes del corte, ya etiquetado (1B).
       seller = (await c.query(`INSERT INTO users (username) VALUES ($1) RETURNING id`, [`agente_${RUN}`])).rows[0].id;
@@ -168,6 +181,14 @@ async function main(): Promise<void> {
       );
       await attribute(ev.global, 'global');
       await attribute(ev.attTest, 'public');
+      for (const id of [alert.global, alert.none]) {
+        await c.query(`INSERT INTO compliance_alerts (id, user_id, reason) VALUES ($1, $2, 'prueba')`, [id, seller]);
+      }
+      await c.query(
+        `INSERT INTO record_network_attribution (record_table, record_id, scope, evidence, classified_by)
+         VALUES ('compliance_alerts', $1, 'global', '{}', 'prueba')`, [alert.global]);
+      // Un cursor de antes de la red por fila.
+      await c.query(`INSERT INTO event_cursor (contract_id, last_ledger) VALUES ($1, 7)`, [OLD_CONTRACT]);
       // La vigente es la última: 'public' corregida a 'testnet'.
       await c.query(
         `INSERT INTO record_network_attribution (record_table, record_id, scope, evidence, classified_by, supersedes)
@@ -177,23 +198,31 @@ async function main(): Promise<void> {
       );
     });
 
-    // El corte, como lo correría el migrador en la ventana.
-    const cut = readFileSync(join(process.cwd(), '..', 'sql', 'cutover', '1c_corte.sql'), 'utf-8');
-    await withClient(urlFor('micopay_migrator'), (c) => c.query(cut));
-
     const pool = (role: string) => {
       const p = new pg.Pool({ connectionString: urlFor(role), max: 3 });
       pools.push(p);
       return p;
     };
     const pub = pool('micopay_public');
+
+    console.log('0. Puente: el escritor adopta un cursor viejo sin red');
+    await setCursor(pub, 'public', OLD_CONTRACT, 8);
+    const adopted = await withClient(urlFor(), (c) => c.query('SELECT network, last_ledger FROM event_cursor'));
+    deepStrictEqual(adopted.rows.map((r) => [r.network, Number(r.last_ledger)]), [['public', 8]]);
+    console.log('   ✓\n');
+
+    // El corte, como lo correría el migrador en la ventana.
+    const cut = readFileSync(join(process.cwd(), '..', 'sql', 'cutover', '1c_corte.sql'), 'utf-8');
+    await withClient(urlFor('micopay_migrator'), (c) => c.query(cut));
     const test = pool('micopay_testnet');
+    const quarantine = pool('micopay_quarantine_ro');
 
     console.log('1. Cada login ve solo su red');
     deepStrictEqual(ids((await pub.query('SELECT id FROM trades')).rows), [T.pub, T.pub2].sort());
     deepStrictEqual(ids((await test.query('SELECT id FROM trades')).rows), [T.test]);
-    const quarantine = await withClient(urlFor('micopay_quarantine_ro'), (c) => c.query('SELECT id FROM trades'));
-    deepStrictEqual(ids(quarantine.rows), [T.unv], 'la cuarentena solo ve unverified');
+    deepStrictEqual(ids((await quarantine.query('SELECT id FROM trades')).rows), [T.unv], 'la cuarentena solo ve unverified');
+    strictEqual((await quarantine.query('SELECT 1 FROM trade_messages')).rowCount, 1, 'y sus hijas');
+    strictEqual(await code(quarantine.query(`UPDATE trades SET status = 'completed'`)), '42501', 'sin escribir');
     strictEqual((await pub.query('SELECT 1 FROM kyc_volume_reservations')).rowCount, 2);
     strictEqual((await test.query('SELECT 1 FROM audit_log')).rowCount, 1);
     console.log('   ✓\n');
@@ -225,8 +254,12 @@ async function main(): Promise<void> {
     strictEqual(own.rows[0].network, 'testnet', 'lo propio se etiqueta solo');
     console.log('   ✓\n');
 
-    console.log('4. El trigger de reservas solo toca la red de la operación');
-    await test.query(`UPDATE trades SET status = 'cancelled' WHERE id = $1`, [T.test]);
+    console.log('4. Upsert propio y trigger de reservas por red');
+    const upsert = await test.query(
+      `INSERT INTO trades (id, seller_id, buyer_id, flow, provider_id, amount_mxn, amount_stroops, secret_hash)
+       VALUES ($1, $2, $3, 'deposit', $2, 1, 1, 'h')
+       ON CONFLICT (id) DO UPDATE SET status = 'cancelled' RETURNING status, network`, [T.test, seller, buyer]);
+    deepStrictEqual(upsert.rows[0], { status: 'cancelled', network: 'testnet' }, 'el upsert propio cancela');
     await pub.query(`UPDATE trades SET status = 'completed' WHERE id = $1`, [T.pub]);
     const reservations = await withClient(urlFor(), (c) => c.query(
       `SELECT network, status, count(*)::int AS n FROM kyc_volume_reservations GROUP BY 1, 2 ORDER BY 1`));
@@ -239,13 +272,14 @@ async function main(): Promise<void> {
     console.log('5. Llaves con red: lo mismo en las dos redes no choca');
     const contract = 'C'.padEnd(56, 'A');
     for (const [p, network, ledger] of [[pub, 'public', 10], [test, 'testnet', 20], [pub, 'public', 11]] as const) {
-      await p.query(
-        `INSERT INTO event_cursor (network, contract_id, last_ledger, updated_at) VALUES ($3, $1, $2, NOW())
-         ON CONFLICT (network, contract_id) DO UPDATE SET last_ledger = EXCLUDED.last_ledger, updated_at = NOW()`,
-        [contract, ledger, network]);
+      await setCursor(p, network, contract, ledger);
     }
-    strictEqual(Number((await pub.query('SELECT last_ledger FROM event_cursor')).rows[0].last_ledger), 11);
-    strictEqual(Number((await test.query('SELECT last_ledger FROM event_cursor')).rows[0].last_ledger), 20);
+    const ledgerOf = async (p: pg.Pool) =>
+      Number((await p.query('SELECT last_ledger FROM event_cursor WHERE contract_id = $1', [contract])).rows[0].last_ledger);
+    strictEqual(await ledgerOf(pub), 11);
+    strictEqual(await ledgerOf(test), 20);
+    strictEqual((await test.query('SELECT 1 FROM event_cursor WHERE contract_id = $1', [OLD_CONTRACT])).rowCount, 0,
+      'el cursor adoptado es de public');
     const mark = (p: pg.Pool, network: string) => p.query(
       `INSERT INTO processed_tx (network, tx_hash, source_route, user_id, processed_at) VALUES ($3, $1, 'x', $2, NOW())
        ON CONFLICT (network, tx_hash) DO NOTHING RETURNING tx_hash`, ['abc', seller, network]);
@@ -260,6 +294,14 @@ async function main(): Promise<void> {
     console.log('6. Eventos de la persona: red o atribución vigente');
     deepStrictEqual(ids((await pub.query('SELECT id FROM platform_risk_events')).rows), [ev.pub, ev.global].sort());
     deepStrictEqual(ids((await test.query('SELECT id FROM platform_risk_events')).rows), [ev.test, ev.global, ev.attTest].sort());
+    deepStrictEqual(ids((await pub.query('SELECT id FROM compliance_alerts')).rows), [alert.global], 'alertas igual');
+    deepStrictEqual(ids((await test.query('SELECT id FROM compliance_alerts')).rows), [alert.global]);
+    const visible = async (p: pg.Pool, table: string, id: string) =>
+      (await p.query('SELECT micopay_record_visible($1, $2) AS v', [table, id])).rows[0].v;
+    strictEqual(await visible(pub, 'platform_risk_events', ev.attTest), false, 'responde por quien pregunta');
+    strictEqual(await visible(test, 'platform_risk_events', ev.attTest), true);
+    strictEqual(await visible(pub, 'platform_risk_events', ev.none), false, 'ajena e inexistente se ven igual');
+    strictEqual(await visible(test, 'trades', T.test), false, 'solo para las dos tablas de eventos');
     strictEqual(await code(pub.query(
       `INSERT INTO platform_risk_events (action, entity_type, entity_id, network) VALUES ('x', 'user', 'y', NULL)`)),
       '42501', 'el runtime no crea eventos sin red');
@@ -272,17 +314,22 @@ async function main(): Promise<void> {
     console.log('   ✓\n');
 
     console.log('8. Pool: muchas conexiones y reconexión');
-    const seen = await Promise.all(Array.from({ length: 12 }, (_, i) =>
-      (i % 2 ? test : pub).query('SELECT current_user AS who, array_agg(DISTINCT network::text) AS nets FROM trades')));
-    for (const r of seen) {
-      const { who, nets } = r.rows[0];
-      deepStrictEqual(nets, [who === 'micopay_public' ? 'public' : 'testnet'], who);
-    }
+    // Cada consulta sabe de antemano qué login y qué red le tocan.
+    const expect = (p: pg.Pool, who: string, net: string) =>
+      p.query('SELECT current_user AS who, array_agg(DISTINCT network::text) AS nets FROM trades')
+        .then((r) => deepStrictEqual(r.rows[0], { who, nets: [net] }));
+    await Promise.all(Array.from({ length: 12 }, (_, i) =>
+      i % 2 ? expect(test, 'micopay_testnet', 'testnet') : expect(pub, 'micopay_public', 'public')));
+    // Una conexión prestada con el parámetro cambiado vuelve al pool sin efecto.
+    const borrowed = await test.connect();
+    await borrowed.query(`SET micopay.network = 'public'`);
+    borrowed.release();
+    await Promise.all(Array.from({ length: 6 }, () => expect(test, 'micopay_testnet', 'testnet')));
     await test.end();
     pools.splice(pools.indexOf(test), 1);
     const again = pool('micopay_testnet');
-    const nets = (await again.query('SELECT DISTINCT network FROM trades')).rows.map((r) => r.network);
-    deepStrictEqual(nets, ['testnet']);
+    await expect(again, 'micopay_testnet', 'testnet');
+    await expect(pub, 'micopay_public', 'public');
     await rejects(again.query(`UPDATE trades SET network = 'public'`), { code: '42501' });
     console.log('   ✓\n');
 

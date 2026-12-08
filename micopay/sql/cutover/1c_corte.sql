@@ -11,7 +11,8 @@
 -- 3. `network` obligatorio en las tablas de dinero.
 -- 4. Las hijas de `trades` apuntan a `(trade_id, network)`: una FK solo al
 --    `id` no comprueba la red. Diferibles, para que el clasificador mueva padre
---    e hijas en una transacción.
+--    e hijas en una transacción. Igual la orden de retiro con su cotización.
+--    (El entorno del proveedor se ata cuando exista `provider_environment`.)
 -- 5. RLS con FORCE y políticas literales por login (nunca un parámetro de
 --    sesión, que cualquier sesión puede cambiar).
 -- 6. Eventos de la persona (`platform_risk_events`, `compliance_alerts`): la
@@ -115,24 +116,38 @@ BEGIN
   END LOOP;
 END $$;
 
+ALTER TABLE ramp_orders DROP CONSTRAINT IF EXISTS ramp_orders_quote_network_fkey;
+ALTER TABLE ramp_orders ADD CONSTRAINT ramp_orders_quote_network_fkey
+  FOREIGN KEY (quote_id, network) REFERENCES ramp_quotes (quote_id, network)
+  DEFERRABLE INITIALLY IMMEDIATE;
+
 -- ── 6. Eventos de la persona: red o atribución vigente ─────────────────────
 -- Corre con los privilegios del dueño: el runtime no lee la tabla de
--- atribuciones, solo pregunta el alcance de un registro.
-CREATE OR REPLACE FUNCTION micopay_record_scope(p_table TEXT, p_id TEXT)
-RETURNS TEXT
+-- atribuciones. Solo responde si el registro es visible PARA QUIEN PREGUNTA
+-- (la red sale del login, no de un argumento), y solo para estas dos tablas:
+-- no distingue una atribución ajena de una inexistente.
+DROP FUNCTION IF EXISTS micopay_record_scope(TEXT, TEXT);
+CREATE OR REPLACE FUNCTION micopay_record_visible(p_table TEXT, p_id TEXT)
+RETURNS BOOLEAN
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public, pg_temp
+SET search_path = pg_catalog, pg_temp
 AS $$
-  SELECT a.scope
-    FROM record_network_attribution a
-   WHERE a.record_table = p_table
-     AND a.record_id = p_id
-     AND NOT EXISTS (SELECT 1 FROM record_network_attribution s WHERE s.supersedes = a.id)
+  SELECT p_table IN ('platform_risk_events', 'compliance_alerts') AND EXISTS (
+    SELECT 1
+      FROM public.record_network_attribution a
+     WHERE a.record_table = p_table
+       AND a.record_id = p_id
+       -- session_user: dentro de SECURITY DEFINER, current_user es el dueño.
+       AND a.scope IN ('global', CASE session_user
+                                   WHEN 'micopay_public' THEN 'public'
+                                   WHEN 'micopay_testnet' THEN 'testnet' END)
+       AND NOT EXISTS (SELECT 1 FROM public.record_network_attribution s WHERE s.supersedes = a.id)
+  )
 $$;
-REVOKE ALL ON FUNCTION micopay_record_scope(TEXT, TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION micopay_record_scope(TEXT, TEXT) TO micopay_public, micopay_testnet;
+REVOKE ALL ON FUNCTION micopay_record_visible(TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION micopay_record_visible(TEXT, TEXT) TO micopay_public, micopay_testnet;
 
 DO $$
 DECLARE
@@ -146,9 +161,9 @@ BEGIN
       EXECUTE format('DROP POLICY IF EXISTS %I ON %I', t || '_' || r, t);
       EXECUTE format(
         'CREATE POLICY %I ON %I TO %I '
-        'USING (network = %L OR (network IS NULL AND micopay_record_scope(%L, id::text) IN (%L, ''global''))) '
+        'USING (network = %L OR (network IS NULL AND micopay_record_visible(%L, id::text))) '
         'WITH CHECK (network = %L)',
-        t || '_' || r, t, 'micopay_' || r, r, t, r, r);
+        t || '_' || r, t, 'micopay_' || r, r, t, r);
     END LOOP;
   END LOOP;
 END $$;
