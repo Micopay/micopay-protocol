@@ -58,6 +58,7 @@
     "test:etherfuse-jwks": "node --import tsx src/tests/etherfuseJwks.test.ts",
     "test:etherfuse-v2-webhook": "node --import tsx src/tests/etherfuseV2WebhookSig.test.ts",
     "test:clabe": "cross-env ALLOW_IN_MEMORY_DB=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/clabe.test.ts",
+    "test:admin-access": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminAccess.test.ts",
     "test:stellar-dex": "node --import tsx src/tests/stellarDex.test.ts",
     "test:escrow-network-check": "node --import tsx src/tests/escrowNetworkCheck.test.ts",
     "test:lock-attempt": "cross-env SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/lockAttempt.test.ts",
@@ -66,8 +67,7 @@
     "test:trades-network-inventory": "node --import tsx src/tests/tradeNetworkInventory.test.ts",
     "test:agent-readiness": "node --import tsx src/tests/agentReadiness.test.ts",
     "test:reconciliation": "cross-env SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/reconciliation.test.ts",
-    "test:with-transaction": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/withTransaction.test.ts",
-    "test:admin-access": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminAccess.test.ts"
+    "test:with-transaction": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/withTransaction.test.ts"
   },
   "dependencies": {
     "@fastify/cors": "^8.5.0",
