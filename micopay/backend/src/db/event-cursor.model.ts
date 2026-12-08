@@ -1,4 +1,4 @@
-import db, { pool } from './schema.js';
+import db, { pool, rowNetwork } from './schema.js';
 
 /**
  * Retrieve the last successfully processed ledger for a given contract.
@@ -21,12 +21,14 @@ export async function getEventCursor(contractId: string): Promise<number> {
 export async function setEventCursor(contractId: string, ledger: number): Promise<void> {
   if (pool) {
     await db.execute(
-      `INSERT INTO event_cursor (contract_id, last_ledger, updated_at)
-       VALUES ($1, $2, NOW())
-       ON CONFLICT (contract_id) DO UPDATE
+      // La red va explícita y en la llave: con RLS, un conflicto con la fila
+      // de otra red no se puede ver ni actualizar (plan de testnet, 1C).
+      `INSERT INTO event_cursor (network, contract_id, last_ledger, updated_at)
+       VALUES ($3, $1, $2, NOW())
+       ON CONFLICT (network, contract_id) DO UPDATE
          SET last_ledger = EXCLUDED.last_ledger,
              updated_at  = NOW()`,
-      [contractId, ledger],
+      [contractId, ledger, rowNetwork()],
     );
     return;
   }

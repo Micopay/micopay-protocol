@@ -82,6 +82,13 @@ jobs:
         env:
           ADMIN_DATABASE_URL: postgresql://micopay:micopay@localhost:5432/postgres
         run: npm run test:admin-trades-pg
+      # Plan de testnet, criterio 1 para abrir 1C: el SQL del corte sobre el
+      # esquema real, con el pool de pg conectado como cada login.
+      - name: Tests del aislamiento por red (corte 1C, RLS) — BLOQUEANTE
+        timeout-minutes: 5
+        env:
+          ADMIN_DATABASE_URL: postgresql://micopay:micopay@localhost:5432/postgres
+        run: npm run test:rls-1c-pg
       - name: Tests del mapa de agentes — BLOQUEANTE
         run: npm run test:agent-map
       # C0: el nivel de KYC sale de las sesiones de Didit del entorno del

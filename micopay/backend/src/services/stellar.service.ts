@@ -1,6 +1,6 @@
 import { config } from '../config.js';
 import type { FastifyRequest } from 'fastify';
-import db from '../db/schema.js';
+import db, { rowNetwork } from '../db/schema.js';
 import { AppError, ReplayError, UpstreamError, BadRequestError } from '../utils/errors.js';
 import { rpcRead, submitSignedTx } from '../lib/stellarRpc.js';
 
@@ -10,11 +10,11 @@ export async function assertNotReplayed(
   userId: string,
 ): Promise<void> {
   const inserted = await db.insertUnique(
-    `INSERT INTO processed_tx (tx_hash, source_route, user_id, processed_at)
-     VALUES ($1, $2, $3, NOW())
+    `INSERT INTO processed_tx (network, tx_hash, source_route, user_id, processed_at)
+     VALUES ($4, $1, $2, $3, NOW())
      RETURNING tx_hash`,
-    [txHash, route, userId],
-    'tx_hash',
+    [txHash, route, userId, rowNetwork()],
+    'network, tx_hash',
   );
 
   if (inserted === null) {

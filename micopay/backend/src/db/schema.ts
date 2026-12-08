@@ -417,8 +417,18 @@ export async function execute(text: string, params?: any[]) {
  *
  * @param text   INSERT … RETURNING * statement (no ON CONFLICT clause needed)
  * @param params Positional parameters
- * @param pkCol  Primary-key column name (used to detect duplicates, default 'tx_hash')
+ * @param pkCol  Primary-key column name (used to detect duplicates, default 'tx_hash').
+ *               Una llave compuesta va separada por comas: 'network, tx_hash'.
  */
+/**
+ * Red de este backend con los valores de `micopay_network`. Las escrituras
+ * que van contra una llave con red la mandan explícita: el default por login
+ * solo existe para `micopay_public` y `micopay_testnet`.
+ */
+export function rowNetwork(): 'public' | 'testnet' {
+  return config.stellarNetwork === 'TESTNET' ? 'testnet' : 'public';
+}
+
 export async function insertUnique<T = any>(
   text: string,
   params: any[],
@@ -447,12 +457,13 @@ export async function insertUnique<T = any>(
   if (!valsMatch) return null;
   const vals = valsMatch[1].split(',').map((v) => v.trim());
 
-  const pkIdx = cols.indexOf(pkCol);
-  if (pkIdx === -1) return null;
-  const pkValue = resolveVal(vals[pkIdx], params);
+  const key = pkCol.split(',').map((c) => c.trim());
+  const keyIdx = key.map((c) => cols.indexOf(c));
+  if (keyIdx.includes(-1)) return null;
+  const keyValues = keyIdx.map((i) => resolveVal(vals[i], params));
 
   // Conflict check
-  if ((mem[tableName] ?? []).some((r) => r[pkCol] === pkValue)) return null;
+  if ((mem[tableName] ?? []).some((r) => key.every((c, i) => r[c] === keyValues[i]))) return null;
 
   // No conflict — perform the normal insert
   const rows = memQuery(text, params);
