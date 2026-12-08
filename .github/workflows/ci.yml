@@ -69,6 +69,9 @@ jobs:
       - name: Tests de personas en /api/admin (A5, PostgreSQL real) — BLOQUEANTE
         timeout-minutes: 5
         run: npm run test:admin-console-users
+      - name: Tests del esquema de casos (A10, PostgreSQL real) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:support-cases-schema
       - name: Tests del listener de eventos — BLOQUEANTE
         run: npm run test:event-listener
       - name: Tests de eventos del escrow (B4, PostgreSQL real) — BLOQUEANTE
