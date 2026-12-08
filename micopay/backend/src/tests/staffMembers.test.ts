@@ -32,6 +32,10 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const BACKEND = resolve(HERE, "../..");
 const MIGRATIONS = resolve(HERE, "../../../sql/migrations");
 const MIGRATION = "20261205120000_staff_members";
+// Migraciones posteriores con llaves foráneas a staff_members. Como en un
+// rollback real, se bajan antes que A3 y se vuelven a subir después; si se
+// agrega otra que referencie staff_members, va aquí (o el down de A3 falla).
+const DEPENDENT_MIGRATIONS = ["20261208150000_support_cases"];
 const ISSUER = "https://micopay.cloudflareaccess.com";
 // Los eventos son de solo inserción y no se pueden limpiar: cada corrida usa
 // correos y subjects propios para no confundirse con corridas anteriores.
@@ -79,8 +83,8 @@ async function tableExists(): Promise<boolean> {
 }
 
 async function testMigracionBajaYSube() {
-  const sql = (dir: "up" | "down") =>
-    readFileSync(resolve(MIGRATIONS, `${MIGRATION}.${dir}.sql`), "utf-8");
+  const sql = (dir: "up" | "down", name = MIGRATION) =>
+    readFileSync(resolve(MIGRATIONS, `${name}.${dir}.sql`), "utf-8");
 
   // Todo dentro de una transacción que se revierte al final: en PostgreSQL el
   // DDL es transaccional, así que la prueba no borra operadores reales si
@@ -91,6 +95,7 @@ async function testMigracionBajaYSube() {
     (await one("SELECT to_regclass('staff_members')::text AS t"))?.t === "staff_members";
   try {
     await client.query("BEGIN");
+    for (const dep of [...DEPENDENT_MIGRATIONS].reverse()) await client.query(sql("down", dep));
     await client.query(sql("down"));
     strictEqual(await exists(), false, "down borra la tabla");
     strictEqual(
@@ -103,6 +108,7 @@ async function testMigracionBajaYSube() {
     ok(await exists(), "up crea la tabla");
     await client.query(sql("up"));
     ok(await exists(), "up se puede volver a aplicar sin error");
+    for (const dep of DEPENDENT_MIGRATIONS) await client.query(sql("up", dep));
   } finally {
     await client.query("ROLLBACK");
     client.release();
