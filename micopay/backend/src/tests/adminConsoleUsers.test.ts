@@ -1,0 +1,243 @@
+/**
+ * A5 · Rutas de personas en /api/admin (Micopay/micopay-admin#6).
+ *
+ * Lo que fija este archivo:
+ * - Pasan por Access (sin identidad: 401) y responden con `no-store`.
+ * - Las formas exactas de `UserSummary`, `UserDetail` y `SearchResult`, sin
+ *   columnas de más (nada de filas completas de `users`).
+ * - Búsqueda por ID, username, dirección Stellar e ID exacto de operación; un
+ *   comodín de LIKE no se vuelve "todo".
+ * - Paginación por cursor, máximo 50, sin repetidos ni huecos.
+ * - Ninguna lista mezcla redes: las operaciones de una persona son de una red,
+ *   y `attention` se cuenta por red.
+ * - Abrir la ficha de un agente sin `merchant_configs` no crea la fila.
+ *
+ * Corre con PostgreSQL real.
+ *
+ *   DATABASE_URL=postgres://... npm run test:admin-console-users
+ */
+import { strictEqual, ok, deepStrictEqual } from 'assert';
+import { createHash, randomUUID } from 'crypto';
+import Fastify from 'fastify';
+import db, { pool } from '../db/schema.js';
+import { addStaffMember } from '../services/staff.service.js';
+import { AccessTokenError } from '../lib/cfAccess.js';
+import { adminConsoleRoutes, ACCESS_HEADER } from '../routes/adminConsole.js';
+import { currentDiditEnvironment } from '../services/didit.service.js';
+
+const ISSUER = 'https://micopay-test.cloudflareaccess.com';
+const RUN = Date.now().toString(36);
+
+const SUMMARY_KEYS = [
+  'account', 'createdAt', 'displayName', 'id', 'kycSummary', 'legalName', 'phone',
+  'phoneOnFile', 'providerStatus', 'stellarAddress', 'username',
+].sort();
+const DETAIL_KEYS = [...SUMMARY_KEYS, 'attention', 'email', 'kyc', 'provider', 'tradeCount'].sort();
+const TRADE_KEYS = [
+  'agent', 'amount', 'asset', 'chain', 'client', 'createdAt', 'flow', 'id', 'network', 'reviewReason', 'status',
+].sort();
+
+// Dirección con forma de Stellar (G + 55 caracteres base32), distinta por etiqueta.
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const address = (tag: string) =>
+  'G' + [...createHash('sha256').update(tag + RUN).digest(), ...createHash('sha256').update(RUN + tag).digest()]
+    .slice(0, 55).map((b) => B32[b % 32]).join('');
+
+async function user(tag: string, fields: Record<string, unknown> = {}): Promise<string> {
+  const cols = ['username', 'stellar_address', ...Object.keys(fields)];
+  const vals = [`${tag}_${RUN}`.slice(0, 30), address(tag), ...Object.values(fields)];
+  return (await db.getOne<{ id: string }>(
+    `INSERT INTO users (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING id`,
+    vals,
+  ))!.id;
+}
+
+async function trade(seller: string, buyer: string, network: string, extra: Record<string, unknown> = {}): Promise<string> {
+  const row: Record<string, unknown> = {
+    seller_id: seller, buyer_id: buyer, flow: 'deposit', provider_id: seller, amount_mxn: 300,
+    amount_stroops: 156330869, secret_hash: randomUUID().replace(/-/g, '').padEnd(64, '0'),
+    status: 'pending', network, ...extra,
+  };
+  const cols = Object.keys(row);
+  const vals = Object.values(row);
+  return (await db.getOne<{ id: string }>(
+    `INSERT INTO trades (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING id`,
+    vals,
+  ))!.id;
+}
+
+async function main() {
+  if (!pool) throw new Error('Esta prueba necesita DATABASE_URL (PostgreSQL).');
+
+  const subject = `personas-${RUN}`;
+  await addStaffMember({ issuer: ISSUER, subject, name: 'Prueba', email: `${subject}@micopay.com.mx`, requestedBy: 'test' });
+  const app = Fastify({ logger: false });
+  await app.register(adminConsoleRoutes, {
+    prefix: '/api/admin',
+    verifier: async (token?: string) => {
+      if (token !== 'ok') throw new AccessTokenError('firma');
+      return { issuer: ISSUER, subject, email: null };
+    },
+  });
+  await app.ready();
+  const get = async (url: string, token = 'ok') => {
+    const r = await app.inject({ method: 'GET', url: `/api/admin${url}`, headers: { [ACCESS_HEADER]: token } });
+    strictEqual(r.headers['cache-control'], 'no-store', `no-store en ${url}`);
+    return r;
+  };
+
+  // ── Personas de prueba ──────────────────────────────────────────────────
+  const agent = await user('agente', {
+    provider_status: 'active', merchant_available: true, phone_hash: `h${RUN}`.padEnd(64, '0'), email: `agente_${RUN}@example.com`,
+  });
+  await db.execute(`INSERT INTO merchant_configs (user_id, area_label) VALUES ($1, 'Roma Norte')`, [agent]);
+  const pending = await user('pendiente', { provider_status: 'pending_verification' });
+  const client = await user('cliente', { etherfuse_kyc_status: 'approved', etherfuse_kyc_updated_at: new Date() });
+  await db.execute(
+    `INSERT INTO kyc_didit_sessions (session_id, user_id, requested_level, status, environment, approved_at)
+     VALUES ($1, $2, 1, 'approved', $3, NOW())`,
+    [`ses-${RUN}`, client, currentDiditEnvironment()],
+  );
+  const deleted = (await db.getOne<{ id: string }>(
+    `INSERT INTO users (deleted_username, deleted_stellar_address, deleted_phone_hash, deleted_at)
+     VALUES ($1, $2, $3, NOW()) RETURNING id`,
+    [`borrada_${RUN}`, address('borrada'), `d${RUN}`.padEnd(64, '0')],
+  ))!.id;
+
+  // Operaciones del cliente: una en testnet, una en public marcada por la conciliación.
+  const tTestnet = await trade(agent, client, 'testnet');
+  const tFlagged = await trade(agent, client, 'public', { chain_review_reason: 'status_mismatch', chain_review_at: new Date() });
+  const tDone = await trade(agent, client, 'public', { status: 'completed', completed_at: new Date() });
+
+  try {
+    console.log('A5 · Personas en /api/admin\n');
+
+    for (const url of ['/search?q=x', '/users', `/users/${client}`, `/users/${client}/trades`]) {
+      strictEqual((await get(url, 'malo')).statusCode, 401, url);
+    }
+    console.log('  ✓ sin identidad de Access: 401 en las 4 rutas, siempre con no-store');
+
+    // ── Búsqueda ─────────────────────────────────────────────────────────
+    const byId = (await get(`/search?q=${client}`)).json();
+    deepStrictEqual(byId.users.map((u: any) => u.id), [client], 'por ID');
+    deepStrictEqual(Object.keys(byId.users[0]).sort(), SUMMARY_KEYS, 'forma exacta de UserSummary');
+    deepStrictEqual(byId.trades, [], 'un ID de persona no trae operaciones');
+
+    const byName = (await get(`/search?q=CLIENTE_${RUN}`)).json();
+    ok(byName.users.some((u: any) => u.id === client), 'por parte del username, sin importar mayúsculas');
+
+    const byAddress = (await get(`/search?q=${address('cliente').toLowerCase()}`)).json();
+    deepStrictEqual(byAddress.users.map((u: any) => u.id), [client], 'por dirección Stellar exacta');
+
+    const byTrade = (await get(`/search?q=${tFlagged}`)).json();
+    deepStrictEqual(byTrade.users, []);
+    deepStrictEqual(byTrade.trades.map((t: any) => t.id), [tFlagged], 'por ID exacto de operación');
+    deepStrictEqual(Object.keys(byTrade.trades[0]).sort(), TRADE_KEYS, 'forma exacta de TradeSummary');
+    strictEqual(byTrade.trades[0].network, 'public', 'la operación dice su red');
+
+    const wildcard = (await get('/search?q=%25')).json();
+    ok(!wildcard.users.some((u: any) => u.id === client), 'un % no busca todo');
+    ok((await get(`/search?q=borrada_${RUN}`)).json().users.some((u: any) => u.id === deleted), 'encuentra cuentas borradas');
+
+    strictEqual((await get('/search?q=')).statusCode, 400);
+    strictEqual((await get(`/search?q=${'x'.repeat(101)}`)).statusCode, 400);
+    console.log('  ✓ búsqueda por ID, username, dirección Stellar e ID de operación; comodines escapados; 400 sin texto');
+
+    // ── Directorio paginado ──────────────────────────────────────────────
+    const tag = `pag${RUN}`;
+    for (let i = 0; i < 52; i++) await user(`${tag}_${i}`);
+    const p1 = (await get(`/users?q=${tag}`)).json();
+    strictEqual(p1.items.length, 50, 'máximo 50 por página');
+    ok(p1.nextCursor, 'hay siguiente página');
+    const p2 = (await get(`/users?q=${tag}&cursor=${encodeURIComponent(p1.nextCursor)}`)).json();
+    strictEqual(p2.items.length, 2);
+    strictEqual(p2.nextCursor, null, 'última página: nextCursor null');
+    const ids = [...p1.items, ...p2.items].map((u: any) => u.id);
+    strictEqual(new Set(ids).size, 52, 'sin repetidos ni huecos');
+    strictEqual((await get('/users?cursor=basura')).statusCode, 400);
+    console.log('  ✓ /users pagina por cursor: 50 + 2, sin repetidos; cursor malo → 400');
+
+    // ── Ficha ────────────────────────────────────────────────────────────
+    const c = (await get(`/users/${client}`)).json();
+    deepStrictEqual(Object.keys(c).sort(), DETAIL_KEYS, 'forma exacta de UserDetail');
+    deepStrictEqual(c.attention, { public: 1, testnet: 0 }, 'atención contada por red');
+    strictEqual(c.tradeCount, 3);
+    strictEqual(c.kycSummary, 'Didit nivel 1 · Etherfuse aprobado');
+    strictEqual(c.kyc.didit.level, 1);
+    strictEqual(c.kyc.didit.status, 'approved');
+    ok(c.kyc.didit.verifiedAt);
+    strictEqual(c.kyc.etherfuse.status, 'approved');
+    strictEqual(c.providerStatus, 'none');
+    deepStrictEqual(c.provider, { available: null, pausedUntil: null, areaLabel: null, pendingRequirements: [] });
+    strictEqual(c.legalName, null);
+    strictEqual(c.phone, null);
+
+    const a = (await get(`/users/${agent}`)).json();
+    strictEqual(a.providerStatus, 'active');
+    strictEqual(a.provider.available, true);
+    strictEqual(a.provider.areaLabel, 'Roma Norte');
+    strictEqual(a.phoneOnFile, true, 'tiene huella de teléfono');
+    strictEqual(a.phone, null, 'pero no teléfono en claro');
+    strictEqual(a.email, `agente_${RUN}@example.com`);
+
+    const p = (await get(`/users/${pending}`)).json();
+    strictEqual(p.providerStatus, 'pending');
+    ok(p.provider.pendingRequirements.includes('Verificar identidad (Didit)'), JSON.stringify(p.provider.pendingRequirements));
+    strictEqual(p.provider.pendingRequirements.length, 3);
+    strictEqual(
+      await db.getOne('SELECT 1 FROM merchant_configs WHERE user_id = $1', [pending]),
+      null,
+      'abrir la ficha no crea merchant_configs',
+    );
+
+    const d = (await get(`/users/${deleted}`)).json();
+    strictEqual(d.account.deleted, true);
+    strictEqual(d.username, `borrada_${RUN}`);
+    strictEqual(d.phoneOnFile, true);
+
+    strictEqual((await get(`/users/${randomUUID()}`)).statusCode, 404);
+    strictEqual((await get('/users/no-es-uuid')).statusCode, 404);
+    console.log('  ✓ ficha: forma exacta, atención por red, KYC, agente, alta pendiente sin crear filas, cuenta borrada, 404');
+
+    // ── Operaciones de una persona, por red ──────────────────────────────
+    const testnet = (await get(`/users/${client}/trades?network=testnet`)).json();
+    deepStrictEqual(testnet.items.map((t: any) => t.id), [tTestnet]);
+    const pub = (await get(`/users/${client}/trades`)).json();
+    deepStrictEqual(pub.items.map((t: any) => t.id).sort(), [tFlagged, tDone].sort(), 'sin red = public');
+    ok(pub.items.every((t: any) => t.network === 'public'), 'una lista, una red');
+    deepStrictEqual((await get(`/users/${client}/trades?filter=attention`)).json().items.map((t: any) => t.id), [tFlagged]);
+    deepStrictEqual((await get(`/users/${client}/trades?filter=open`)).json().items.map((t: any) => t.id), [tFlagged]);
+
+    const busy = await user('ocupado');
+    for (let i = 0; i < 55; i++) await trade(agent, busy, i % 5 === 0 ? 'public' : 'testnet');
+    const b1 = (await get(`/users/${busy}/trades?network=testnet`)).json();
+    strictEqual(b1.items.length, 44, '44 de testnet caben en una página');
+    strictEqual(b1.nextCursor, null);
+    ok(b1.items.every((t: any) => t.network === 'testnet'), 'ninguna de public se cuela');
+    for (let i = 0; i < 10; i++) await trade(agent, busy, 'testnet');
+    const c1 = (await get(`/users/${busy}/trades?network=testnet`)).json();
+    strictEqual(c1.items.length, 50);
+    const c2 = (await get(`/users/${busy}/trades?network=testnet&cursor=${encodeURIComponent(c1.nextCursor)}`)).json();
+    strictEqual(c2.items.length, 4);
+    strictEqual(new Set([...c1.items, ...c2.items].map((t: any) => t.id)).size, 54);
+    ok([...c1.items, ...c2.items].every((t: any) => t.network === 'testnet'));
+
+    for (const url of [`/users/${client}/trades?network=marte`, `/users/${client}/trades?network=unverified`,
+      `/users/${client}/trades?filter=todo`, `/users/${client}/trades?cursor=basura`]) {
+      strictEqual((await get(url)).statusCode, 400, url);
+    }
+    strictEqual((await get(`/users/${randomUUID()}/trades`)).statusCode, 404);
+    console.log('  ✓ operaciones por red: filtros all/open/attention, 50 + 4 sin repetidos, nunca se mezcla public');
+
+    console.log('\nAll A5 admin users tests passed.\n');
+  } finally {
+    await app.close();
+    await pool.end();
+  }
+}
+
+main().catch(async (err) => {
+  console.error(err);
+  await pool?.end().catch(() => {});
+  process.exit(1);
+});

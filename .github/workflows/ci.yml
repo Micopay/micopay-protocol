@@ -66,6 +66,9 @@ jobs:
       - name: Tests de las rutas de datos de la consola — BLOQUEANTE
         timeout-minutes: 5
         run: npm run test:admin-console-data
+      - name: Tests de personas en /api/admin (A5, PostgreSQL real) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:admin-console-users
       - name: Tests del listener de eventos — BLOQUEANTE
         run: npm run test:event-listener
       - name: Tests de eventos del escrow (B4, PostgreSQL real) — BLOQUEANTE

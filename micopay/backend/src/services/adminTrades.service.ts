@@ -177,7 +177,8 @@ const SELECT = `
     JOIN users b ON b.id = t.buyer_id`;
 
 // Una operacion pide atencion si la conciliacion la marco o tiene un reclamo abierto.
-const ATTENTION = `(t.chain_review_reason IS NOT NULL
+// Exportada: la ficha de una persona (A5) cuenta con la misma regla que esta lista.
+export const ATTENTION = `(t.chain_review_reason IS NOT NULL
   OR EXISTS (SELECT 1 FROM trade_cash_claims cc WHERE cc.trade_id = t.id AND cc.status = 'open'))`;
 
 function toSummary(r: any): TradeSummary {
@@ -239,6 +240,16 @@ export async function listTrades(
     items: page.map(toSummary),
     nextCursor: rows.length > limit && last ? encodeCursor(last.created_cursor, last.id) : null,
   };
+}
+
+/**
+ * Una operacion por su ID exacto, en la red que sea: la busqueda de la consola
+ * (A5) no sabe la red. `network` viene en el resumen (null = sin red acreditada).
+ */
+export async function findTradeSummary(db: Reader, id: string): Promise<TradeSummary | null> {
+  if (!UUID.test(id)) return null;
+  const row = await db.getOne(`${SELECT} WHERE t.id = $1`, [id]);
+  return row ? toSummary(row) : null;
 }
 
 export interface DetailDeps {
