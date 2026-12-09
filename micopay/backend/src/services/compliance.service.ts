@@ -1,4 +1,4 @@
-import db from '../db/schema.js';
+import db, { rowNetwork } from '../db/schema.js';
 import { config } from '../config.js';
 import pino from 'pino';
 
@@ -119,7 +119,8 @@ export async function aggregateMonthlyOperations(year: number, month: number): P
 }
 
 /**
- * Generates the monthly report (or zero-report) and records it to compliance_filings.
+ * Generates the monthly report (or zero-report) and records it to compliance_filings_net,
+ * con la red de este backend (plan de testnet, §2.3).
  */
 export async function generateMonthlyFiling(year: number, month: number): Promise<any> {
   const periodStart = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0));
@@ -140,10 +141,10 @@ export async function generateMonthlyFiling(year: number, month: number): Promis
   };
 
   const [filing] = await db.getMany(
-    `INSERT INTO compliance_filings (period_start, period_end, filing_type, report_data, is_zero_report)
-     VALUES ($1, $2, 'monthly_sat', $3, $4)
+    `INSERT INTO compliance_filings_net (network, period_start, period_end, filing_type, report_data, is_zero_report)
+     VALUES ($5, $1, $2, 'monthly_sat', $3, $4)
      RETURNING *`,
-    [periodStart.toISOString(), periodEnd.toISOString(), reportData, isZeroReport]
+    [periodStart.toISOString(), periodEnd.toISOString(), reportData, isZeroReport, rowNetwork()]
   );
 
   logger.info(
@@ -206,8 +207,9 @@ export async function checkAndRunComplianceJob(): Promise<void> {
     const periodStart = new Date(Date.UTC(prevYear, prevMonth - 1, 1, 0, 0, 0, 0));
 
     const existing = await db.getOne(
-      `SELECT id FROM compliance_filings WHERE period_start = $1 AND filing_type = 'monthly_sat'`,
-      [periodStart.toISOString()]
+      `SELECT id FROM compliance_filings_net
+        WHERE network = $2 AND period_start = $1 AND filing_type = 'monthly_sat'`,
+      [periodStart.toISOString(), rowNetwork()]
     );
 
     if (!existing) {

@@ -345,14 +345,14 @@ export function createProductionListener(
   };
 
   const markProcessed = async (eventKey: string): Promise<void> => {
-    const db = (await import('../db/schema.js')).default;
+    const { default: db, rowNetwork } = await import('../db/schema.js');
     // Si otro ciclo ya lo marco, ON CONFLICT lo deja como esta.
     await db.insertUnique(
-      `INSERT INTO processed_tx (tx_hash, source_route, user_id, processed_at)
-       VALUES ($1, 'event-listener', $2, NOW())
+      `INSERT INTO processed_tx (network, tx_hash, source_route, user_id, processed_at)
+       VALUES ($3, $1, 'event-listener', $2, NOW())
        RETURNING tx_hash`,
-      [processedKey(eventKey), SYSTEM_UUID],
-      'tx_hash',
+      [processedKey(eventKey), SYSTEM_UUID, rowNetwork()],
+      'network, tx_hash',
     );
   };
 

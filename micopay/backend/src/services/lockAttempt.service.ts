@@ -17,7 +17,7 @@
  */
 import { createHash } from 'crypto';
 import pino from 'pino';
-import db, { type TxClient } from '../db/schema.js';
+import db, { rowNetwork, type TxClient } from '../db/schema.js';
 import { config } from '../config.js';
 import { insertTradeAuditEvent } from '../db/audit-log.model.js';
 import { rpcRead } from '../lib/stellarRpc.js';
@@ -211,18 +211,18 @@ export async function markLockConfirmed(params: {
     const marked = await q.getOne('SELECT tx_hash FROM processed_tx WHERE tx_hash = $1', [lockTxHash]);
     if (!marked) {
       await q.execute(
-        `INSERT INTO processed_tx (tx_hash, source_route, user_id, processed_at)
-         VALUES ($1, 'trade/lock', $2, NOW())`,
-        [lockTxHash, trade.seller_id],
+        `INSERT INTO processed_tx (network, tx_hash, source_route, user_id, processed_at)
+         VALUES ($3, $1, 'trade/lock', $2, NOW())`,
+        [lockTxHash, trade.seller_id, rowNetwork()],
       );
     }
   } else {
     await db.insertUnique(
-      `INSERT INTO processed_tx (tx_hash, source_route, user_id, processed_at)
-       VALUES ($1, 'trade/lock', $2, NOW())
+      `INSERT INTO processed_tx (network, tx_hash, source_route, user_id, processed_at)
+       VALUES ($3, $1, 'trade/lock', $2, NOW())
        RETURNING tx_hash`,
-      [lockTxHash, trade.seller_id],
-      'tx_hash',
+      [lockTxHash, trade.seller_id, rowNetwork()],
+      'network, tx_hash',
     );
   }
 
