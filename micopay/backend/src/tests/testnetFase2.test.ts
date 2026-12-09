@@ -5,13 +5,20 @@
  *    es de mainnet. Si testnet no responde, 503: nunca cae a mainnet (H11).
  * 2. En producción, un backend con el login de la otra red no arranca (§2.2.6).
  * 3. Testnet no genera informes al SAT, ni con la ruta manual (§2.6).
+ * 4. Mainnet no espera a testnet: tope de peticiones en curso, plazo total y
+ *    respuesta cortada sin completar (revisión de Codex, fase 2).
+ * 5. Testnet no borra a la persona, que es la misma en mainnet, y el perfil no
+ *    lleva material secreto.
  */
 import { strictEqual, ok, rejects } from "assert";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import Fastify from "fastify";
 import { config } from "../config.js";
-import { createTestnetProxy } from "../testnetProxy.js";
+import { createTestnetProxy, forwardable } from "../testnetProxy.js";
+import fastifyJwt from "@fastify/jwt";
+import db from "../db/schema.js";
+import { userRoutes } from "../routes/users.js";
 import { assertDbLoginForNetwork, expectedDbLogin } from "../db/networkLogin.js";
 import { adminRoutes } from "../routes/admin.js";
 import { AppError } from "../utils/errors.js";
@@ -36,6 +43,7 @@ function send(port: number, host: string, opts: { method?: string; path?: string
         res.setEncoding("utf8");
         res.on("data", (c) => (body += c));
         res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+        res.on("close", () => { if (!res.complete) reject(new Error("respuesta cortada")); });
       },
     );
     req.on("error", reject);
@@ -103,6 +111,66 @@ async function testProxyRoutesByHost() {
   }
 }
 
+async function testProxyNeverWaitsForTestnet() {
+  // Testnet colgado: acepta y no contesta nunca.
+  const hung: http.ServerResponse[] = [];
+  const upstream = http.createServer((_req, res) => { hung.push(res); });
+  const upstreamPort = await listen(upstream);
+  const handleTestnet = createTestnetProxy({
+    host: TESTNET_HOST, upstream: `http://127.0.0.1:${upstreamPort}`, maxInFlight: 1, deadlineMs: 300,
+  });
+  const front = http.createServer((req, res) => {
+    if (!handleTestnet(req, res)) res.end("mainnet");
+  });
+  const port = await listen(front);
+  try {
+    const first = send(port, TESTNET_HOST);
+    await new Promise((r) => setTimeout(r, 50));
+    const t0 = Date.now();
+    const second = await send(port, TESTNET_HOST);
+    strictEqual(second.status, 503, "con el tope lleno, 503 sin esperar");
+    ok(Date.now() - t0 < 200, "sin cola");
+    strictEqual((await send(port, "api.micopay.app")).body, "mainnet", "mainnet atiende mientras testnet cuelga");
+    strictEqual((await first).status, 503, "el plazo total corta la petición colgada");
+    hung.forEach((r) => r.destroy());
+    console.log("  ✓ testnet colgado: tope sin cola, plazo total y mainnet sin esperar");
+
+    // Respuesta cortada a la mitad: el cliente ve el corte, no un 200 completo.
+    const partial = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json", "content-length": "100" });
+      res.write('{"a":');
+      setTimeout(() => res.socket?.destroy(), 20);
+    });
+    const partialPort = await listen(partial);
+    const p2 = createTestnetProxy({ host: TESTNET_HOST, upstream: `http://127.0.0.1:${partialPort}` });
+    const front2 = http.createServer((req, res) => { if (!p2(req, res)) res.end("mainnet"); });
+    const port2 = await listen(front2);
+    await rejects(send(port2, TESTNET_HOST), "una respuesta cortada no llega como completa");
+    await close(front2);
+    await close(partial);
+    console.log("  ✓ una respuesta cortada de testnet se corta también hacia el cliente");
+  } finally {
+    await close(front);
+    upstream.closeAllConnections();
+    await close(upstream);
+  }
+
+  const out = forwardable({ connection: "keep-alive, x-secreto", "x-secreto": "1", "x-normal": "2", expect: "100-continue" });
+  ok(!("x-secreto" in out) && !("connection" in out) && !("expect" in out));
+  strictEqual(out["x-normal"], "2");
+  console.log("  ✓ no pasan los encabezados de un salto ni los que nombra Connection");
+
+  for (const bad of ["http://10.0.0.5:3001", "https://127.0.0.1:3001", "http://127.0.0.1"]) {
+    let threw = false;
+    try { createTestnetProxy({ host: TESTNET_HOST, upstream: bad }); } catch { threw = true; }
+    ok(threw, `destino rechazado: ${bad}`);
+  }
+  let self = false;
+  try { createTestnetProxy({ host: TESTNET_HOST, upstream: "http://127.0.0.1:3000", selfPort: 3000 }); } catch { self = true; }
+  ok(self, "el destino no puede ser este mismo proceso");
+  console.log("  ✓ el destino solo puede ser otro puerto en loopback");
+}
+
 async function testDbLoginMustMatchNetwork() {
   strictEqual(expectedDbLogin("public"), "micopay_public");
   strictEqual(expectedDbLogin("testnet"), "micopay_testnet");
@@ -145,10 +213,52 @@ async function testComplianceTriggerIsMainnetOnly() {
   }
 }
 
+async function testTestnetKeepsThePersonWhole() {
+  const app = Fastify();
+  app.setErrorHandler((err, _req, reply) => {
+    const status = err instanceof AppError ? err.httpStatus : 500;
+    reply.status(status).send({ code: (err as AppError).code ?? "ERR" });
+  });
+  await app.register(fastifyJwt, { secret: "fase2-test-secret" });
+  await app.register(userRoutes);
+  const user = await db.getOne<{ id: string }>(
+    `INSERT INTO users (stellar_address, username, demo_secret_enc, demo_secret_nonce, push_token)
+     VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+    ["GFASE2TESTADDRESS", "fase2_persona", Buffer.from("x"), Buffer.from("n"), "token-push"],
+  );
+  const token = app.jwt.sign({ id: user!.id, stellar_address: "GFASE2TESTADDRESS" });
+  const headers = { authorization: `Bearer ${token}` };
+
+  const original = config.stellarNetwork;
+  try {
+    Object.assign(config, { stellarNetwork: "TESTNET" });
+    const me = await app.inject({ method: "GET", url: "/users/me", headers });
+    strictEqual(me.statusCode, 200);
+    const profile = me.json().user;
+    strictEqual(profile.username, "fase2_persona");
+    for (const k of ["demo_secret_enc", "demo_secret_nonce", "demo_secret_key_version", "push_token"]) {
+      ok(!(k in profile), `el perfil no lleva ${k}`);
+    }
+    console.log("  ✓ el perfil no lleva material secreto ni el token de push");
+
+    const del = await app.inject({ method: "POST", url: "/users/me/delete", headers, payload: { username: "fase2_persona" } });
+    strictEqual(del.statusCode, 409, "testnet no borra a la persona");
+    strictEqual(del.json().code, "ACCOUNT_DELETE_MAINNET_ONLY");
+    const still = await db.getOne("SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL", [user!.id]);
+    ok(still, "la persona sigue");
+    console.log("  ✓ el cierre de cuenta se niega en testnet");
+  } finally {
+    Object.assign(config, { stellarNetwork: original });
+    await app.close();
+  }
+}
+
 async function main() {
   await testProxyRoutesByHost();
+  await testProxyNeverWaitsForTestnet();
   await testDbLoginMustMatchNetwork();
   await testComplianceTriggerIsMainnetOnly();
+  await testTestnetKeepsThePersonWhole();
   console.log("\nAll testnet fase 2 tests passed.\n");
   process.exit(0);
 }

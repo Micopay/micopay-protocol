@@ -408,6 +408,16 @@ async function main(): Promise<void> {
          VALUES ($1, 'testnet-v1', $2, $3, $4)`,
         [seller, bytes('demo-nuevo'), bytes('n1'), hash(bytes('demo-viejo'))],
       );
+      // Un agente activo en mainnet no recibe la llave de testnet.
+      await c.query(`UPDATE users SET demo_secret_enc = $2, demo_secret_nonce = $3 WHERE id = $1`, [buyer, bytes('main-viejo'), bytes('n0')]);
+      await c.query(
+        `INSERT INTO demo_key_staging (user_id, key_version, secret_enc, secret_nonce, source_sha256)
+         VALUES ($1, 'testnet-v1', $2, $3, $4)`,
+        [buyer, bytes('main-nuevo'), bytes('n1'), hash(bytes('main-viejo'))],
+      );
+      await c.query(`INSERT INTO agent_networks (user_id, network, status) VALUES ($1, 'public', 'active')`, [buyer]);
+      // Una fila que cambió después del recifrado.
+      await c.query(`UPDATE trades SET secret_enc = $2 WHERE id = $1`, [T.test, bytes('cambiado')]);
     });
     const recifrado = readFileSync(join(process.cwd(), '..', 'sql', 'cutover', '2_recifrado_testnet.sql'), 'utf-8');
     const applied = async () => {
@@ -415,6 +425,11 @@ async function main(): Promise<void> {
       const rows = results.find((r) => r.command === 'SELECT' && r.fields.some((f) => f.name === 'aplicadas'))!.rows;
       return Object.fromEntries(rows.map((r) => [r.tipo, Number(r.aplicadas)]));
     };
+    await rejects(applied(), /Recifrado htlc: 1 pendientes, 0 aplicadas/, 'una diferencia aborta');
+    const untouched = await withClient(urlFor(), (c) => c.query(
+      `SELECT demo_secret_key_version AS v FROM users WHERE id = $1`, [seller]));
+    strictEqual(untouched.rows[0].v, null, 'y no se aplica nada, tampoco lo demás');
+    await withClient(urlFor(), (c) => c.query(`UPDATE trades SET secret_enc = $2 WHERE id = $1`, [T.test, bytes(`viejo-${T.test}`)]));
     deepStrictEqual(await applied(), { demo: 1, htlc: 1 }, 'una operación de testnet y un agente demo');
     const secrets = await withClient(urlFor(), (c) => c.query(
       `SELECT id, convert_from(secret_enc, 'UTF8') AS enc, secret_key_version AS v FROM trades WHERE id = ANY($1)`,
@@ -428,8 +443,11 @@ async function main(): Promise<void> {
     const demo = await withClient(urlFor(), (c) => c.query(
       `SELECT convert_from(demo_secret_enc, 'UTF8') AS enc, demo_secret_key_version AS v FROM users WHERE id = $1`, [seller]));
     deepStrictEqual(demo.rows[0], { enc: 'demo-nuevo', v: 'testnet-v1' });
-    const leftover = await withClient(urlFor(), (c) => c.query(`SELECT 1 FROM pg_policies WHERE policyname = 'trades_recifrado_fase2'`));
-    strictEqual(leftover.rowCount, 0, 'la política temporal no se queda');
+    const activeMain = await withClient(urlFor(), (c) => c.query(
+      `SELECT convert_from(demo_secret_enc, 'UTF8') AS enc, demo_secret_key_version AS v FROM users WHERE id = $1`, [buyer]));
+    deepStrictEqual(activeMain.rows[0], { enc: 'main-viejo', v: null }, 'el agente activo en mainnet conserva su llave');
+    const leftover = await withClient(urlFor(), (c) => c.query(`SELECT 1 FROM pg_policies WHERE policyname LIKE '%_recifrado_fase2'`));
+    strictEqual(leftover.rowCount, 0, 'las políticas temporales no se quedan');
     deepStrictEqual(await applied(), { demo: 0, htlc: 0 }, 'correrlo otra vez no cambia nada');
     deepStrictEqual(await nets(pub), ['public'], 'y el aislamiento sigue igual');
     console.log('   ✓\n');

@@ -227,6 +227,12 @@ export const config = {
    */
   testnetProxyHost: (process.env.TESTNET_PROXY_HOST || '').trim().toLowerCase(),
   testnetProxyUpstream: process.env.TESTNET_PROXY_UPSTREAM || 'http://127.0.0.1:3001',
+  /** Interfaz donde escucha. El backend de testnet usa 127.0.0.1: solo le llega el paso de mainnet. */
+  listenHost: process.env.LISTEN_HOST || '0.0.0.0',
+  /** Sin RPC al arrancar, no arranca (testnet). Mainnet sigue sirviendo, como antes. */
+  escrowNetworkCheckStrict: process.env.ESCROW_NETWORK_CHECK_STRICT === 'true',
+  /** Barrido de reembolsos y resolución de locks enviados (firma con la plataforma). */
+  refundSweepEnabled: process.env.REFUND_SWEEP_ENABLED !== 'false',
 
   // Stellar
   stellarRpcUrl: process.env.STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org',
@@ -446,6 +452,16 @@ export function validateConfig() {
   }
 
   if (config.isProduction) {
+    // Fase 2 de testnet: en producción la red se declara exacta (rowNetwork
+    // toma cualquier otro valor por PUBLIC) y el esquema lo pone la tarea de
+    // migración, nunca el arranque ni una base en memoria.
+    if (config.stellarNetwork !== 'PUBLIC' && config.stellarNetwork !== 'TESTNET') {
+      errors.push("STELLAR_NETWORK must be exactly 'PUBLIC' or 'TESTNET' in production.");
+    }
+    if (config.migrateOnBoot) errors.push('MIGRATE_ON_BOOT must be false in production.');
+    if (config.seedDemoData) errors.push('SEED_DEMO_DATA must be off in production.');
+    if (config.allowInMemoryDb) errors.push('ALLOW_IN_MEMORY_DB must be off in production.');
+
     // En producción el entorno se declara, no se supone, y llega con su llave,
     // sus dos workflows y su secreto: cambiar uno sin los otros mezclaría
     // sesiones de un entorno con avisos del otro.
