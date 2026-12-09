@@ -14,11 +14,14 @@
 --    e hijas en una transacción. Igual la orden de retiro con su cotización.
 --    (El entorno del proveedor se ata cuando exista `provider_environment`.)
 -- 5. RLS con FORCE y políticas literales por login (nunca un parámetro de
---    sesión, que cualquier sesión puede cambiar).
+--    sesión, que cualquier sesión puede cambiar). La consola
+--    (`micopay_console`) lee las dos redes.
 -- 6. Eventos de la persona (`platform_risk_events`, `compliance_alerts`): la
 --    red puede ser NULL; esas filas se ven según su atribución vigente. Sin
 --    atribución quedan ocultas, nunca globales por omisión.
 -- 7. `compliance_filings` (la vieja) queda fuera del alcance de los runtimes.
+--
+-- Se deshace con 1c_reverso.sql y se puede volver a correr después.
 --
 -- Probado por src/tests/rls1cPg.test.ts contra el esquema real.
 
@@ -48,15 +51,23 @@ BEGIN
 END $$;
 
 -- ── 2. Llaves con red ───────────────────────────────────────────────────────
-ALTER TABLE event_cursor DROP CONSTRAINT event_cursor_pkey;
-ALTER TABLE event_cursor ADD CONSTRAINT event_cursor_pkey
-  PRIMARY KEY USING INDEX event_cursor_network_contract_key;
+-- Si el corte ya corrió (y se deshizo con 1c_reverso.sql), las llaves ya
+-- tienen la red: no se tocan.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_class WHERE relname = 'event_cursor_network_contract_key') THEN
+    ALTER TABLE event_cursor DROP CONSTRAINT event_cursor_pkey;
+    ALTER TABLE event_cursor ADD CONSTRAINT event_cursor_pkey
+      PRIMARY KEY USING INDEX event_cursor_network_contract_key;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_class WHERE relname = 'processed_tx_network_tx_key') THEN
+    ALTER TABLE processed_tx DROP CONSTRAINT processed_tx_pkey;
+    ALTER TABLE processed_tx ADD CONSTRAINT processed_tx_pkey
+      PRIMARY KEY USING INDEX processed_tx_network_tx_key;
+  END IF;
+END $$;
 
-ALTER TABLE processed_tx DROP CONSTRAINT processed_tx_pkey;
-ALTER TABLE processed_tx ADD CONSTRAINT processed_tx_pkey
-  PRIMARY KEY USING INDEX processed_tx_network_tx_key;
-
-ALTER TABLE user_monthly_volume DROP CONSTRAINT user_monthly_volume_user_id_month_key_key;
+ALTER TABLE user_monthly_volume DROP CONSTRAINT IF EXISTS user_monthly_volume_user_id_month_key_key;
 
 -- ── 3 y 5. Red obligatoria, RLS y políticas por login ──────────────────────
 DO $$
@@ -94,6 +105,13 @@ BEGIN
     EXECUTE format(
       'CREATE POLICY %I ON %I FOR SELECT TO micopay_quarantine_ro USING (network = ''unverified'')',
       t || '_quarantine', t);
+  END LOOP;
+
+  -- Consola: lee las dos redes y la cuarentena; escribir no puede (solo
+  -- tiene SELECT, migración 20261210120000).
+  FOREACH t IN ARRAY ARRAY['trades', 'audit_log', 'trade_cash_handoffs', 'trade_cash_claims'] LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON %I', t || '_console', t);
+    EXECUTE format('CREATE POLICY %I ON %I FOR SELECT TO micopay_console USING (true)', t || '_console', t);
   END LOOP;
 END $$;
 

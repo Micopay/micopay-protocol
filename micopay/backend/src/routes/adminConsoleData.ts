@@ -5,11 +5,11 @@
  * heredan la autenticación de Access, `no-store` y el manejador de errores.
  * Cada línea tiene su propio plugin para no editar todos el mismo archivo.
  *
- * Solo lectura. La cadena solo se lee para la red de este backend: ninguna
- * lectura cruza redes.
+ * Solo lectura, con el login de la consola (db/consoleDb.ts). La cadena solo
+ * se lee para la red de este backend: ninguna lectura cruza redes.
  */
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import db from '../db/schema.js';
+import { consoleDb as db } from '../db/consoleDb.js';
 import { config } from '../config.js';
 import {
   decodeCursor,

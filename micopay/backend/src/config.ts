@@ -219,6 +219,8 @@ const ESCROW_PAID_REPORT_CONTRACT_IDS = (process.env.ESCROW_PAID_REPORT_CONTRACT
 export const config = {
   port: parseInt(process.env.PORT || '3000', 10),
   databaseUrl: process.env.DATABASE_URL || 'postgresql://localhost:5432/micopay_dev',
+  /** Login de solo lectura de la consola (db/consoleDb.ts). Vacío: usa DATABASE_URL. */
+  consoleDatabaseUrl: process.env.CONSOLE_DATABASE_URL || '',
 
   // Stellar
   stellarRpcUrl: process.env.STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org',

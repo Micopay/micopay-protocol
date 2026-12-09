@@ -17,6 +17,10 @@
  * - El dueño, sin política, ve cero filas (FORCE).
  * - El aislamiento se mantiene entre conexiones del pool y al reconectar.
  * - Puente: el escritor del cursor adopta un cursor viejo sin red.
+ * - La consola (`micopay_console`) lee las tres redes con las consultas de
+ *   sus rutas y no escribe; ningún runtime borra personas.
+ * - El reverso (sql/cutover/1c_reverso.sql) devuelve la base de antes y el
+ *   corte se puede volver a correr.
  *
  * NECESITA UN POSTGRESQL DESECHABLE: los roles son del clúster, no de la
  * base. Se niega a correr si alguno de sus roles ya existe:
@@ -40,7 +44,7 @@ if (!admin) {
 const RUN = Math.random().toString(36).slice(2, 8);
 const DB = `rls1c_test_${RUN}`;
 const PW = `pw_${RUN}`;
-const ROLES = ['micopay_migrator', 'micopay_public', 'micopay_testnet', 'micopay_quarantine_ro'];
+const ROLES = ['micopay_migrator', 'micopay_public', 'micopay_testnet', 'micopay_quarantine_ro', 'micopay_console'];
 // Tablas de solo inserción (trigger prevent_update_or_delete).
 const APPEND_ONLY = [
   'platform_risk_events', 'compliance_alerts', 'compliance_filings', 'compliance_filings_net',
@@ -138,6 +142,8 @@ async function main(): Promise<void> {
       }
       await c.query(`GRANT USAGE ON SCHEMA public TO micopay_quarantine_ro`);
       await c.query(`GRANT SELECT ON trades, trade_messages TO micopay_quarantine_ro`);
+      // En prod la migración de la consola corre después de los permisos de 1A.
+      await c.query(readFileSync(join(process.cwd(), '..', 'sql', 'migrations', '20261210120000_console_login.up.sql'), 'utf-8'));
 
       // Histórico antes del corte, ya etiquetado (1B).
       seller = (await c.query(`INSERT INTO users (username) VALUES ($1) RETURNING id`, [`agente_${RUN}`])).rows[0].id;
@@ -340,6 +346,46 @@ async function main(): Promise<void> {
     await expect(again, 'micopay_testnet', 'testnet');
     await expect(pub, 'micopay_public', 'public');
     await rejects(again.query(`UPDATE trades SET network = 'public'`), { code: '42501' });
+    console.log('   ✓\n');
+
+    console.log('9. Consola: lee las tres redes y no escribe; la app no borra personas');
+    const consola = pool('micopay_console');
+    const reader = {
+      getOne: async (text: string, params?: any[]) => (await consola.query(text, params)).rows[0] ?? null,
+      getMany: async (text: string, params?: any[]) => (await consola.query(text, params)).rows,
+    };
+    const { listTrades, getTradeDetail } = await import('../services/adminTrades.service.js');
+    const { AGENT_MAP_SQL } = await import('../services/agentMap.service.js');
+    // Las consultas de las rutas (adminConsoleData.ts), tal cual.
+    for (const [network, id] of [['public', T.pub], ['testnet', T.test], ['unverified', T.unv]] as const) {
+      const page = await listTrades(reader, { network, filter: 'all', cursor: null });
+      ok(page.items.some((t: any) => t.id === id), `la consola lista ${network}`);
+      strictEqual((await getTradeDetail(reader, id, network, {}))?.id, id, `y abre el detalle de ${network}`);
+    }
+    await consola.query(AGENT_MAP_SQL);
+    await consola.query(`SELECT id, issuer, subject, name, email, status, created_at, updated_at, disabled_at
+                           FROM staff_members WHERE issuer = 'x' AND subject = 'y'`);
+    strictEqual(await code(consola.query(`UPDATE trades SET status = 'completed' WHERE id = $1`, [T.test])), '42501', 'sin escribir');
+    strictEqual(await code(consola.query(`INSERT INTO audit_log (trade_id, network, from_state, to_state, actor)
+                                          VALUES ($1, 'testnet', 'a', 'b', 'consola')`, [T.test])), '42501');
+    strictEqual(await code(consola.query('SELECT phone_hash FROM users')), '42501', 'sin columnas sensibles');
+    strictEqual(await code(consola.query('SELECT 1 FROM trade_messages')), '42501', 'sin mensajes');
+    strictEqual(await code(pub.query('DELETE FROM users WHERE id = $1', [buyer])), '42501', 'la app no borra personas');
+    strictEqual(await code(again.query('DELETE FROM users WHERE id = $1', [buyer])), '42501');
+    console.log('   ✓\n');
+
+    console.log('10. Reverso del corte y otra vez el corte');
+    const reverso = readFileSync(join(process.cwd(), '..', 'sql', 'cutover', '1c_reverso.sql'), 'utf-8');
+    const nets = async (p: pg.Pool) =>
+      (await p.query('SELECT array_agg(DISTINCT network::text ORDER BY network::text) AS n FROM trades')).rows[0].n;
+    await withClient(urlFor('micopay_migrator'), (c) => c.query(reverso));
+    deepStrictEqual(await nets(pub), ['public', 'testnet', 'unverified'], 'sin RLS la app ve todo, como antes');
+    await pub.query('SELECT 1 FROM compliance_filings');
+    await withClient(urlFor('micopay_migrator'), (c) => c.query(cut));
+    deepStrictEqual(await nets(pub), ['public'], 'el corte se puede volver a correr');
+    deepStrictEqual(await nets(again), ['testnet']);
+    deepStrictEqual(await nets(consola), ['public', 'testnet', 'unverified']);
+    strictEqual(await code(pub.query('SELECT 1 FROM compliance_filings')), '42501');
     console.log('   ✓\n');
 
     console.log('🎉 Corte 1C: aislamiento por red OK');
