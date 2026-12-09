@@ -4,7 +4,7 @@ import { pauseUser, unpauseUser } from '../services/abuse.service.js';
 import { getKycAuditTrail, type GateDecision } from '../services/kyc-gate.service.js';
 import { generateMonthlyFiling } from '../services/compliance.service.js';
 import { listAdminDisputes, resolveAdminDispute } from '../services/admin.service.js';
-import { AuthError, NotFoundError } from '../utils/errors.js';
+import { AppError, AuthError, NotFoundError } from '../utils/errors.js';
 import db, { rowNetwork } from '../db/schema.js';
 
 async function assertAdminAccess(request: FastifyRequest, reply: FastifyReply) {
@@ -398,6 +398,15 @@ export async function adminRoutes(app: FastifyInstance) {
    * Manually trigger compliance filing generation for a specific month.
    */
   app.post('/admin/compliance/filings/trigger', async (request) => {
+    // Plan de testnet §2.6: solo mainnet genera informes; el job tampoco corre en testnet.
+    if (rowNetwork() !== 'public') {
+      throw new AppError(
+        'COMPLIANCE_MAINNET_ONLY',
+        'Los informes solo se generan en mainnet.',
+        'Compliance filings are generated only by the PUBLIC backend',
+        409,
+      );
+    }
     const { year, month } = (request.body as { year?: number | string; month?: number | string } | undefined) ?? {};
     const numericYear = year !== undefined ? Number(year) : NaN;
     const numericMonth = month !== undefined ? Number(month) : NaN;

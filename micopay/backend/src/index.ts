@@ -3,7 +3,10 @@ import fastifyJwt from '@fastify/jwt';
 import fastifyCors from '@fastify/cors';
 import fastifyHelmet from '@fastify/helmet';
 import { config, validateConfig, getCorsOptions } from './config.js';
-import { pingDb } from './db/schema.js';
+import { pingDb, getOne, rowNetwork } from './db/schema.js';
+import { assertDbLoginForNetwork } from './db/networkLogin.js';
+import { createTestnetProxy } from './testnetProxy.js';
+import http from 'node:http';
 import { pendingMigrations, runMigrations } from './db/migrate.js';
 import { authRoutes } from './routes/auth.js';
 import { userRoutes } from './routes/users.js';
@@ -54,8 +57,27 @@ const LOG_REDACT_PATHS = [
   'secret',
 ];
 
+// Fase 2 de testnet: el host de testnet se atiende antes de Fastify y se pasa
+// al contenedor de al lado (ver testnetProxy.ts). Sin TESTNET_PROXY_HOST el
+// servidor es el de siempre.
+const handleTestnet = config.testnetProxyHost
+  ? createTestnetProxy({ host: config.testnetProxyHost, upstream: config.testnetProxyUpstream })
+  : null;
+
 const app = Fastify({
   trustProxy: 1,
+  ...(handleTestnet && {
+    serverFactory: (handler: http.RequestListener, opts: any) => {
+      const server = http.createServer((req, res) => {
+        if (!handleTestnet(req, res)) handler(req, res);
+      });
+      // Lo mismo que hace Fastify con el servidor que crea él.
+      server.keepAliveTimeout = opts.keepAliveTimeout;
+      server.requestTimeout = opts.requestTimeout;
+      server.setTimeout(opts.connectionTimeout);
+      return server;
+    },
+  }),
   logger: process.env.NODE_ENV === 'development' ? {
     level: 'info',
     redact: LOG_REDACT_PATHS,
@@ -676,6 +698,12 @@ async function start() {
     // Ensure the schema exists before seeding/serving. Idempotent; only runs
     // against a real PostgreSQL connection (the in-memory store needs no migrations).
     if (await pingDb()) {
+      // §2.2.6: con el login de la otra red, este backend leería sus filas.
+      await assertDbLoginForNetwork(
+        async () => (await getOne<{ u: string }>('SELECT current_user AS u'))?.u,
+        rowNetwork(),
+        config.nodeEnv,
+      );
       if (config.migrateOnBoot) {
         try {
           await runMigrations();
@@ -719,7 +747,12 @@ async function start() {
     await startEventListener();
     startRefundSweep();
     startReconciliation();
-    startComplianceJob();
+    // Los informes al SAT son de mainnet; testnet no genera ni registra.
+    if (rowNetwork() === 'public') {
+      startComplianceJob();
+    } else {
+      app.log.info({ category: 'compliance' }, '[compliance] Off on the testnet backend');
+    }
   } catch (err) {
     app.log.error(err);
     process.exit(1);

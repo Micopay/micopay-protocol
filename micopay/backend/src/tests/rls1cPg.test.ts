@@ -31,7 +31,7 @@
 import { strictEqual, ok, deepStrictEqual, rejects } from 'assert';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { runMigrations } from '../db/migrate.js';
 
@@ -386,6 +386,52 @@ async function main(): Promise<void> {
     deepStrictEqual(await nets(again), ['testnet']);
     deepStrictEqual(await nets(consola), ['public', 'testnet', 'unverified']);
     strictEqual(await code(pub.query('SELECT 1 FROM compliance_filings')), '42501');
+    console.log('   ✓\n');
+
+    // Fase 2: el recifrado de 1B pasa de staging a su lugar, solo en testnet.
+    console.log('11. Recifrado de testnet aplicado con FORCE activo');
+    const bytes = (s: string) => Buffer.from(s);
+    const hash = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+    await withClient(urlFor(), async (c) => {
+      for (const id of [T.pub, T.test]) {
+        await c.query(`UPDATE trades SET secret_enc = $2, secret_nonce = $3 WHERE id = $1`, [id, bytes(`viejo-${id}`), bytes('n0')]);
+        // Una fila de mainnet en staging no debe aplicarse nunca.
+        await c.query(
+          `INSERT INTO htlc_secret_staging (trade_id, key_version, secret_enc, secret_nonce, source_sha256)
+           VALUES ($1, 'testnet-v1', $2, $3, $4)`,
+          [id, bytes(`nuevo-${id}`), bytes('n1'), hash(bytes(`viejo-${id}`))],
+        );
+      }
+      await c.query(`UPDATE users SET demo_secret_enc = $2, demo_secret_nonce = $3 WHERE id = $1`, [seller, bytes('demo-viejo'), bytes('n0')]);
+      await c.query(
+        `INSERT INTO demo_key_staging (user_id, key_version, secret_enc, secret_nonce, source_sha256)
+         VALUES ($1, 'testnet-v1', $2, $3, $4)`,
+        [seller, bytes('demo-nuevo'), bytes('n1'), hash(bytes('demo-viejo'))],
+      );
+    });
+    const recifrado = readFileSync(join(process.cwd(), '..', 'sql', 'cutover', '2_recifrado_testnet.sql'), 'utf-8');
+    const applied = async () => {
+      const results = await withClient(urlFor('micopay_migrator'), (c) => c.query(recifrado)) as unknown as pg.QueryResult[];
+      const rows = results.find((r) => r.command === 'SELECT' && r.fields.some((f) => f.name === 'aplicadas'))!.rows;
+      return Object.fromEntries(rows.map((r) => [r.tipo, Number(r.aplicadas)]));
+    };
+    deepStrictEqual(await applied(), { demo: 1, htlc: 1 }, 'una operación de testnet y un agente demo');
+    const secrets = await withClient(urlFor(), (c) => c.query(
+      `SELECT id, convert_from(secret_enc, 'UTF8') AS enc, secret_key_version AS v FROM trades WHERE id = ANY($1)`,
+      [[T.pub, T.test]],
+    ));
+    const byId = Object.fromEntries(secrets.rows.map((r) => [r.id, r]));
+    strictEqual(byId[T.test].enc, `nuevo-${T.test}`);
+    strictEqual(byId[T.test].v, 'testnet-v1');
+    strictEqual(byId[T.pub].enc, `viejo-${T.pub}`, 'mainnet sigue con su llave');
+    strictEqual(byId[T.pub].v, null);
+    const demo = await withClient(urlFor(), (c) => c.query(
+      `SELECT convert_from(demo_secret_enc, 'UTF8') AS enc, demo_secret_key_version AS v FROM users WHERE id = $1`, [seller]));
+    deepStrictEqual(demo.rows[0], { enc: 'demo-nuevo', v: 'testnet-v1' });
+    const leftover = await withClient(urlFor(), (c) => c.query(`SELECT 1 FROM pg_policies WHERE policyname = 'trades_recifrado_fase2'`));
+    strictEqual(leftover.rowCount, 0, 'la política temporal no se queda');
+    deepStrictEqual(await applied(), { demo: 0, htlc: 0 }, 'correrlo otra vez no cambia nada');
+    deepStrictEqual(await nets(pub), ['public'], 'y el aislamiento sigue igual');
     console.log('   ✓\n');
 
     console.log('🎉 Corte 1C: aislamiento por red OK');

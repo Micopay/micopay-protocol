@@ -221,6 +221,12 @@ export const config = {
   databaseUrl: process.env.DATABASE_URL || 'postgresql://localhost:5432/micopay_dev',
   /** Login de solo lectura de la consola (db/consoleDb.ts). Vacío: usa DATABASE_URL. */
   consoleDatabaseUrl: process.env.CONSOLE_DATABASE_URL || '',
+  /**
+   * Fase 2 de testnet (testnetProxy.ts): host público de testnet que este
+   * backend de mainnet pasa al contenedor de al lado. Vacío: no pasa nada.
+   */
+  testnetProxyHost: (process.env.TESTNET_PROXY_HOST || '').trim().toLowerCase(),
+  testnetProxyUpstream: process.env.TESTNET_PROXY_UPSTREAM || 'http://127.0.0.1:3001',
 
   // Stellar
   stellarRpcUrl: process.env.STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org',
@@ -424,6 +430,12 @@ export function validateConfig() {
     if (config.sep10SigningSecret === config.platformSecretKey) {
       errors.push("SEP10_SIGNING_SECRET must not be PLATFORM_SECRET_KEY.");
     }
+  }
+
+  // Solo mainnet pasa tráfico a testnet; un testnet que se pasara a sí mismo
+  // se quedaría en un ciclo.
+  if (config.testnetProxyHost && config.stellarNetwork.toUpperCase() !== 'PUBLIC') {
+    errors.push('TESTNET_PROXY_HOST is only allowed on the PUBLIC backend.');
   }
 
   // C0: el entorno de Didit decide qué aprobaciones cuentan. Un valor raro no
