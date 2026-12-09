@@ -55,6 +55,9 @@ jobs:
         run: npm run migrate
       - name: Tests de withTransaction (A1, PostgreSQL real) — BLOQUEANTE
         run: npm run test:with-transaction
+      - name: Tests del esquema de casos (A10, PostgreSQL real) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:support-cases-schema
       - name: Tests de staff_members (A3, PostgreSQL real) — BLOQUEANTE
         # Si una escritura sale de la transacción puede quedarse esperando un
         # candado que tiene la propia transacción: mejor fallar que colgarse.
