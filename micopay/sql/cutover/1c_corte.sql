@@ -21,6 +21,8 @@
 --    atribución quedan ocultas, nunca globales por omisión.
 -- 7. `compliance_filings` (la vieja) queda fuera del alcance de los runtimes.
 --
+-- Se deshace con 1c_reverso.sql y se puede volver a correr después.
+--
 -- Probado por src/tests/rls1cPg.test.ts contra el esquema real.
 
 BEGIN;
@@ -49,15 +51,23 @@ BEGIN
 END $$;
 
 -- ── 2. Llaves con red ───────────────────────────────────────────────────────
-ALTER TABLE event_cursor DROP CONSTRAINT event_cursor_pkey;
-ALTER TABLE event_cursor ADD CONSTRAINT event_cursor_pkey
-  PRIMARY KEY USING INDEX event_cursor_network_contract_key;
+-- Si el corte ya corrió (y se deshizo con 1c_reverso.sql), las llaves ya
+-- tienen la red: no se tocan.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_class WHERE relname = 'event_cursor_network_contract_key') THEN
+    ALTER TABLE event_cursor DROP CONSTRAINT event_cursor_pkey;
+    ALTER TABLE event_cursor ADD CONSTRAINT event_cursor_pkey
+      PRIMARY KEY USING INDEX event_cursor_network_contract_key;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_class WHERE relname = 'processed_tx_network_tx_key') THEN
+    ALTER TABLE processed_tx DROP CONSTRAINT processed_tx_pkey;
+    ALTER TABLE processed_tx ADD CONSTRAINT processed_tx_pkey
+      PRIMARY KEY USING INDEX processed_tx_network_tx_key;
+  END IF;
+END $$;
 
-ALTER TABLE processed_tx DROP CONSTRAINT processed_tx_pkey;
-ALTER TABLE processed_tx ADD CONSTRAINT processed_tx_pkey
-  PRIMARY KEY USING INDEX processed_tx_network_tx_key;
-
-ALTER TABLE user_monthly_volume DROP CONSTRAINT user_monthly_volume_user_id_month_key_key;
+ALTER TABLE user_monthly_volume DROP CONSTRAINT IF EXISTS user_monthly_volume_user_id_month_key_key;
 
 -- ── 3 y 5. Red obligatoria, RLS y políticas por login ──────────────────────
 DO $$

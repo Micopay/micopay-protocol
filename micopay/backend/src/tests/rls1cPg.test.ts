@@ -19,6 +19,8 @@
  * - Puente: el escritor del cursor adopta un cursor viejo sin red.
  * - La consola (`micopay_console`) lee las tres redes con las consultas de
  *   sus rutas y no escribe; ningún runtime borra personas.
+ * - El reverso (sql/cutover/1c_reverso.sql) devuelve la base de antes y el
+ *   corte se puede volver a correr.
  *
  * NECESITA UN POSTGRESQL DESECHABLE: los roles son del clúster, no de la
  * base. Se niega a correr si alguno de sus roles ya existe:
@@ -370,6 +372,20 @@ async function main(): Promise<void> {
     strictEqual(await code(consola.query('SELECT 1 FROM trade_messages')), '42501', 'sin mensajes');
     strictEqual(await code(pub.query('DELETE FROM users WHERE id = $1', [buyer])), '42501', 'la app no borra personas');
     strictEqual(await code(again.query('DELETE FROM users WHERE id = $1', [buyer])), '42501');
+    console.log('   ✓\n');
+
+    console.log('10. Reverso del corte y otra vez el corte');
+    const reverso = readFileSync(join(process.cwd(), '..', 'sql', 'cutover', '1c_reverso.sql'), 'utf-8');
+    const nets = async (p: pg.Pool) =>
+      (await p.query('SELECT array_agg(DISTINCT network::text ORDER BY network::text) AS n FROM trades')).rows[0].n;
+    await withClient(urlFor('micopay_migrator'), (c) => c.query(reverso));
+    deepStrictEqual(await nets(pub), ['public', 'testnet', 'unverified'], 'sin RLS la app ve todo, como antes');
+    await pub.query('SELECT 1 FROM compliance_filings');
+    await withClient(urlFor('micopay_migrator'), (c) => c.query(cut));
+    deepStrictEqual(await nets(pub), ['public'], 'el corte se puede volver a correr');
+    deepStrictEqual(await nets(again), ['testnet']);
+    deepStrictEqual(await nets(consola), ['public', 'testnet', 'unverified']);
+    strictEqual(await code(pub.query('SELECT 1 FROM compliance_filings')), '42501');
     console.log('   ✓\n');
 
     console.log('🎉 Corte 1C: aislamiento por red OK');
