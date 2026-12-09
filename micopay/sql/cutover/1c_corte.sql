@@ -14,7 +14,8 @@
 --    e hijas en una transacción. Igual la orden de retiro con su cotización.
 --    (El entorno del proveedor se ata cuando exista `provider_environment`.)
 -- 5. RLS con FORCE y políticas literales por login (nunca un parámetro de
---    sesión, que cualquier sesión puede cambiar).
+--    sesión, que cualquier sesión puede cambiar). La consola
+--    (`micopay_console`) lee las dos redes.
 -- 6. Eventos de la persona (`platform_risk_events`, `compliance_alerts`): la
 --    red puede ser NULL; esas filas se ven según su atribución vigente. Sin
 --    atribución quedan ocultas, nunca globales por omisión.
@@ -94,6 +95,13 @@ BEGIN
     EXECUTE format(
       'CREATE POLICY %I ON %I FOR SELECT TO micopay_quarantine_ro USING (network = ''unverified'')',
       t || '_quarantine', t);
+  END LOOP;
+
+  -- Consola: lee las dos redes y la cuarentena; escribir no puede (solo
+  -- tiene SELECT, migración 20261210120000).
+  FOREACH t IN ARRAY ARRAY['trades', 'audit_log', 'trade_cash_handoffs', 'trade_cash_claims'] LOOP
+    EXECUTE format('DROP POLICY IF EXISTS %I ON %I', t || '_console', t);
+    EXECUTE format('CREATE POLICY %I ON %I FOR SELECT TO micopay_console USING (true)', t || '_console', t);
   END LOOP;
 END $$;
 

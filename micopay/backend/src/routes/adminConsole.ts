@@ -20,7 +20,7 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../config.js';
-import db from '../db/schema.js';
+import { consoleDb } from '../db/consoleDb.js';
 import {
   AccessTokenError,
   createAccessVerifier,
@@ -75,7 +75,7 @@ export async function adminConsoleRoutes(app: FastifyInstance, opts: AdminConsol
 
     let staff: StaffMember | null;
     try {
-      staff = await db.getOne<StaffMember>(
+      staff = await consoleDb.getOne<StaffMember>(
         `SELECT id, issuer, subject, name, email, status, created_at, updated_at, disabled_at
            FROM staff_members WHERE issuer = $1 AND subject = $2`,
         [identity.issuer, identity.subject],
