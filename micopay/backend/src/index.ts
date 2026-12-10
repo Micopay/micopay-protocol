@@ -4,7 +4,7 @@ import fastifyCors from '@fastify/cors';
 import fastifyHelmet from '@fastify/helmet';
 import { config, validateConfig, getCorsOptions } from './config.js';
 import { pingDb, getOne, rowNetwork } from './db/schema.js';
-import { assertDbLoginForNetwork } from './db/networkLogin.js';
+import { assertDbForNetwork } from './db/networkLogin.js';
 import { createTestnetProxy } from './testnetProxy.js';
 import http from 'node:http';
 import { pendingMigrations, runMigrations } from './db/migrate.js';
@@ -291,10 +291,9 @@ app.register(stellarRoutes, { prefix: '' });
 app.register(defiRoutes, { prefix: '' });
 app.register(merchantRoutes, { prefix: '' });
 app.register(tradeSafetyRoutes, { prefix: '' });
-// Fase 2 de testnet: las personas son las mismas en las dos redes. Lo que
-// actúa sobre la persona entera (administración, consola) o sobre un proveedor
-// que todavía no separa red (Etherfuse: retiro a banco y ramp) solo existe en
-// mainnet, hasta que cada uno quede aislado.
+// Fase 2 de testnet: la administración y la consola operan sobre la base de
+// mainnet, y Etherfuse (retiro a banco y ramp) usa una sola cuenta para las dos
+// redes. Solo existen en mainnet, hasta que cada uno tenga su versión de testnet.
 const mainnetOnly = rowNetwork() === 'public';
 if (mainnetOnly) {
   app.register(adminRoutes, { prefix: '' });
@@ -717,9 +716,9 @@ async function start() {
       throw new Error('Database not reachable at startup; refusing to serve without checking login and schema.');
     }
     if (dbUp) {
-      // §2.2.6: con el login de la otra red, este backend leería sus filas.
-      await assertDbLoginForNetwork(
-        async () => (await getOne<{ u: string }>('SELECT current_user AS u'))?.u,
+      // §2.2.6: con la base de la otra red, este backend leería sus datos.
+      await assertDbForNetwork(
+        () => getOne<{ user: string; database: string }>('SELECT current_user AS "user", current_database() AS database'),
         rowNetwork(),
         config.nodeEnv,
       );

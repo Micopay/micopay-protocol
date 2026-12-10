@@ -3,12 +3,12 @@
  *
  * 1. El host de testnet se pasa al contenedor de al lado; cualquier otro host
  *    es de mainnet. Si testnet no responde, 503: nunca cae a mainnet (H11).
- * 2. En producción, un backend con el login de la otra red no arranca (§2.2.6).
+ * 2. En producción, un backend con la base o el login de la otra red no
+ *    arranca (§2.2.6).
  * 3. Testnet no genera informes al SAT, ni con la ruta manual (§2.6).
  * 4. Mainnet no espera a testnet: tope de peticiones en curso, plazo total y
  *    respuesta cortada sin completar (revisión de Codex, fase 2).
- * 5. Testnet no borra a la persona, que es la misma en mainnet, y el perfil no
- *    lleva material secreto.
+ * 5. El perfil no lleva material secreto.
  * 6. Una sola app con selector de red (plan §6.5): el mismo token recibe avisos
  *    de los dos backends. Los de testnet se distinguen, y un token que falla no
  *    borra el que la app guardó mientras tanto (Codex §10.11).
@@ -22,7 +22,7 @@ import { createTestnetProxy, forwardable } from "../testnetProxy.js";
 import fastifyJwt from "@fastify/jwt";
 import db from "../db/schema.js";
 import { userRoutes } from "../routes/users.js";
-import { assertDbLoginForNetwork, expectedDbLogin } from "../db/networkLogin.js";
+import { assertDbForNetwork, expectedDbLogin, expectedDbName } from "../db/networkLogin.js";
 import { adminRoutes } from "../routes/admin.js";
 import { AppError } from "../utils/errors.js";
 import { setMessagingForTests, sendTradeUpdateNotification } from "../services/push.service.js";
@@ -178,15 +178,25 @@ async function testProxyNeverWaitsForTestnet() {
 async function testDbLoginMustMatchNetwork() {
   strictEqual(expectedDbLogin("public"), "micopay_public");
   strictEqual(expectedDbLogin("testnet"), "micopay_testnet");
+  strictEqual(expectedDbName("public"), "micopay");
+  strictEqual(expectedDbName("testnet"), "micopay_testnet");
 
-  await assertDbLoginForNetwork(async () => "micopay_public", "public", "production");
-  await assertDbLoginForNetwork(async () => "micopay_testnet", "testnet", "production");
-  await rejects(assertDbLoginForNetwork(async () => "micopay_public", "testnet", "production"), /micopay_testnet/);
-  await rejects(assertDbLoginForNetwork(async () => "micopay_testnet", "public", "production"), /micopay_public/);
-  await rejects(assertDbLoginForNetwork(async () => "micopay", "public", "production"), /micopay_public/);
+  const as = (user: string, database: string) => async () => ({ user, database });
+  await assertDbForNetwork(as("micopay_public", "micopay"), "public", "production");
+  await assertDbForNetwork(as("micopay_testnet", "micopay_testnet"), "testnet", "production");
+  await rejects(assertDbForNetwork(as("micopay_public", "micopay"), "testnet", "production"), /micopay_testnet/);
+  await rejects(assertDbForNetwork(as("micopay_testnet", "micopay_testnet"), "public", "production"), /micopay_public/);
+  await rejects(assertDbForNetwork(as("micopay", "micopay"), "public", "production"), /micopay_public/);
   console.log("  ✓ en producción, el login de la otra red (o el maestro) no arranca");
 
-  await assertDbLoginForNetwork(async () => "postgres", "testnet", "development");
+  // El login correcto en la base equivocada tampoco: los defaults de `network`
+  // salen del login y etiquetarían bien filas que caen en la base de la otra red.
+  await rejects(assertDbForNetwork(as("micopay_testnet", "micopay"), "testnet", "production"), /micopay_testnet/);
+  await rejects(assertDbForNetwork(as("micopay_public", "micopay_testnet"), "public", "production"), /"micopay"/);
+  await rejects(assertDbForNetwork(async () => null, "public", "production"), /unknown/);
+  console.log("  ✓ en producción, la base de la otra red no arranca aunque el login sea el correcto");
+
+  await assertDbForNetwork(as("postgres", "otra"), "testnet", "development");
   console.log("  ✓ en desarrollo no se exige");
 }
 
@@ -217,7 +227,7 @@ async function testComplianceTriggerIsMainnetOnly() {
   }
 }
 
-async function testTestnetKeepsThePersonWhole() {
+async function testProfileHasNoSecrets() {
   const app = Fastify();
   app.setErrorHandler((err, _req, reply) => {
     const status = err instanceof AppError ? err.httpStatus : 500;
@@ -244,13 +254,6 @@ async function testTestnetKeepsThePersonWhole() {
       ok(!(k in profile), `el perfil no lleva ${k}`);
     }
     console.log("  ✓ el perfil no lleva material secreto ni el token de push");
-
-    const del = await app.inject({ method: "POST", url: "/users/me/delete", headers, payload: { username: "fase2_persona" } });
-    strictEqual(del.statusCode, 409, "testnet no borra a la persona");
-    strictEqual(del.json().code, "ACCOUNT_DELETE_MAINNET_ONLY");
-    const still = await db.getOne("SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL", [user!.id]);
-    ok(still, "la persona sigue");
-    console.log("  ✓ el cierre de cuenta se niega en testnet");
   } finally {
     Object.assign(config, { stellarNetwork: original });
     await app.close();
@@ -309,7 +312,7 @@ async function main() {
   await testProxyNeverWaitsForTestnet();
   await testDbLoginMustMatchNetwork();
   await testComplianceTriggerIsMainnetOnly();
-  await testTestnetKeepsThePersonWhole();
+  await testProfileHasNoSecrets();
   await testPushWithOneAppForBothNetworks();
   console.log("\nAll testnet fase 2 tests passed.\n");
   process.exit(0);

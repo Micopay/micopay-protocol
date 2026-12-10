@@ -1,12 +1,12 @@
 import type { FastifyInstance } from "fastify";
 import { randomUUID } from "crypto";
 import { StrKey } from "@stellar/stellar-sdk";
-import db, { rowNetwork } from "../db/schema.js";
+import db from "../db/schema.js";
 import { config } from "../config.js";
 import { authMiddleware } from "../middleware/auth.middleware.js";
 import { deleteAccount } from "../services/account.service.js";
 import { createRateLimiter } from '../middleware/rateLimit.middleware.js';
-import { AppError, ConflictError, ValidationError } from "../utils/errors.js";
+import { ConflictError, ValidationError } from "../utils/errors.js";
 import {
   verifyAndConsumeChallenge,
   verifyAndConsumeSep10Challenge,
@@ -204,7 +204,7 @@ export async function userRoutes(app: FastifyInstance) {
       // C0: la app muestra el nivel vigente, no la caché `users.kyc_level`.
       const kycLevel = user ? await getEffectiveKycLevel(userId) : 0;
 
-      // Fase 2 de testnet: material que nunca va al cliente, sea de la red que sea.
+      // Material que nunca va al cliente: llaves demo cifradas y el token de push.
       const { demo_secret_enc, demo_secret_nonce, demo_secret_key_version, push_token, ...profile } = user ?? {};
       return {
         user: {
@@ -238,16 +238,6 @@ export async function userRoutes(app: FastifyInstance) {
       },
     },
     async (request) => {
-      // La persona es la misma en las dos redes: borrarla desde testnet
-      // borraría también su cuenta de mainnet (plan §2.8, falta el coordinador).
-      if (rowNetwork() !== 'public') {
-        throw new AppError(
-          'ACCOUNT_DELETE_MAINNET_ONLY',
-          'Para borrar tu cuenta, hazlo desde MicoPay en mainnet.',
-          'Account deletion is only available on the PUBLIC backend',
-          409,
-        );
-      }
       const { username } = request.body as { username: string };
       return deleteAccount(request.user.id, username);
     },
