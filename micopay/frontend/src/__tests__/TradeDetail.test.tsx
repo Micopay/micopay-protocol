@@ -304,7 +304,8 @@ describe('TradeDetail', () => {
     it('otro activo: se detiene antes de firmar o pedir el bloqueo', async () => {
       const api = await import('../services/api');
       const payment = await import('../services/payment');
-      await renderAsSeller('USDC');
+      // CETES no tiene escrow en ninguna red (en testnet USDC y XLM si).
+      await renderAsSeller('CETES');
       await waitFor(() =>
         expect(screen.getByText(/activo que la app todavía no puede bloquear/i)).toBeInTheDocument(),
       );

@@ -80,6 +80,8 @@
     "test:support-cases-schema": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/supportCasesSchema.test.ts",
     "test:didit-cutover": "cross-env SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/diditLiveCutover.test.ts",
     "test:staff-members": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/staffMembers.test.ts",
+    "test:testnet-fase2": "cross-env ALLOW_IN_MEMORY_DB=true MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/testnetFase2.test.ts",
+    "test:testnet-fase3": "node --import tsx src/tests/testnetFase3.test.ts",
     "test:admin-console-data": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleData.test.ts",
     "test:admin-console-users": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleUsers.test.ts",
     "test:admin-console-writes": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleWrites.test.ts",

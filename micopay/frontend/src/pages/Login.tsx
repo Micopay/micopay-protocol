@@ -3,6 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { UserData, getAuthToken, getCurrentUser } from '../services/api';
 import { writeJSON } from '../services/secureStorage';
 import { keypairExists, importKeypair } from '../lib/keystore';
+import NetworkSelector from '../components/NetworkSelector';
 
 const USERS_STORAGE_KEY = 'micopay_user';
 
@@ -85,6 +86,9 @@ export default function Login({ onLoginSuccess }: LoginProps) {
             {showRestore ? 'Restaura tu cuenta con tu llave secreta' : 'Ingresa a tu cuenta'}
           </p>
         </div>
+
+        {/* Antes de tener cuenta, como el idioma: se puede entrar directo a testnet. */}
+        <NetworkSelector compact />
 
         {error && (
           <div className="bg-red-50 border border-red-200 rounded-sm px-4 py-3">

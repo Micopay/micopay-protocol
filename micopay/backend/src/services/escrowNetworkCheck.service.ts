@@ -10,9 +10,16 @@
  * Solo una respuesta definitiva detiene el arranque (RPC de otra red o
  * instancia inexistente). Si el RPC no responde, se registra y se sigue: una
  * caida del RPC no debe dejar al backend en un ciclo de reinicios.
+ *
+ * Fase 2 de testnet: con `ESCROW_NETWORK_CHECK_STRICT=true` (el backend de
+ * testnet) el RPC caído se reintenta y, si sigue sin responder, el arranque
+ * se detiene. Ese proceso corre al lado de mainnet y no tiene que servir a
+ * cualquier precio; sin acreditar su red no debe escribir ni firmar.
  */
 import { config } from '../config.js';
 import { rpcRead } from '../lib/stellarRpc.js';
+
+class WrongNetworkError extends Error {}
 
 interface CheckLog {
   info(obj: object, msg: string): void;
@@ -30,8 +37,13 @@ export function configuredEscrowContracts(): string[] {
   return [...new Set(ids)];
 }
 
-export async function assertEscrowContractsOnNetwork(log: CheckLog): Promise<void> {
+export async function assertEscrowContractsOnNetwork(
+  log: CheckLog,
+  opts: { strict?: boolean; retryDelaysMs?: number[] } = {},
+): Promise<void> {
   if (config.mockStellar) return;
+  const strict = opts.strict ?? config.escrowNetworkCheckStrict;
+  const delays = strict ? (opts.retryDelaysMs ?? [2000, 5000, 10000]) : [];
 
   const { Contract, Networks, xdr } = await import('@stellar/stellar-sdk');
   const expectedPassphrase = config.stellarNetwork === 'TESTNET' ? Networks.TESTNET : Networks.PUBLIC;
@@ -42,24 +54,34 @@ export async function assertEscrowContractsOnNetwork(log: CheckLog): Promise<voi
     durability: xdr.ContractDataDurability.persistent(),
   })));
 
-  let passphrase: string;
-  let found: Set<string>;
-  try {
-    passphrase = (await rpcRead(config.stellarRpcUrl, (s) => s.getNetwork())).passphrase;
-    const res = await rpcRead(config.stellarRpcUrl, (s) => s.getLedgerEntries(...keys));
-    found = new Set(res.entries.map((e) => e.key.toXDR('base64')));
-  } catch (err) {
-    log.warn(
-      { err, category: 'escrow-network-check' },
-      '[escrow] Could not verify escrow contracts against the network; continuing',
-    );
-    return;
-  }
-
-  if (passphrase !== expectedPassphrase) {
-    throw new Error(
-      `STELLAR_RPC_URL serves "${passphrase}", but STELLAR_NETWORK=${config.stellarNetwork} expects "${expectedPassphrase}".`,
-    );
+  let found: Set<string> | null = null;
+  for (let attempt = 0; found === null; attempt++) {
+    try {
+      // La passphrase se compara apenas llega, aunque después falle la otra lectura.
+      const passphrase = (await rpcRead(config.stellarRpcUrl, (s) => s.getNetwork())).passphrase;
+      if (passphrase !== expectedPassphrase) {
+        throw new WrongNetworkError(
+          `STELLAR_RPC_URL serves "${passphrase}", but STELLAR_NETWORK=${config.stellarNetwork} expects "${expectedPassphrase}".`,
+        );
+      }
+      const res = await rpcRead(config.stellarRpcUrl, (s) => s.getLedgerEntries(...keys));
+      found = new Set(res.entries.map((e) => e.key.toXDR('base64')));
+    } catch (err) {
+      if (err instanceof WrongNetworkError) throw err;
+      if (attempt < delays.length) {
+        log.warn({ err, category: 'escrow-network-check', attempt: attempt + 1 }, '[escrow] RPC did not answer; retrying');
+        await new Promise((r) => setTimeout(r, delays[attempt]));
+        continue;
+      }
+      if (strict) {
+        throw new Error(`Could not verify ${config.stellarNetwork} escrow contracts: RPC did not answer. Refusing to start.`);
+      }
+      log.warn(
+        { err, category: 'escrow-network-check' },
+        '[escrow] Could not verify escrow contracts against the network; continuing',
+      );
+      return;
+    }
   }
 
   const missing = contracts.filter((_, i) => !found.has(keys[i].toXDR('base64')));

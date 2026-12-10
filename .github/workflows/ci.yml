@@ -75,6 +75,14 @@ jobs:
       - name: Tests de notas, actividad y casos de la consola (A6, A7, A10, B5, PostgreSQL real) — BLOQUEANTE
         timeout-minutes: 5
         run: npm run test:admin-console-writes
+      # Fase 2 de testnet: el paso por host a testnet (con 503 si cae), el login
+      # de la red al arrancar y los informes solo en mainnet.
+      - name: Tests de testnet junto a mainnet (fase 2) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:testnet-fase2
+      - name: Tests de testnet junto a mainnet (fase 3) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:testnet-fase3
       - name: Tests del listener de eventos — BLOQUEANTE
         run: npm run test:event-listener
       - name: Tests de eventos del escrow (B4, PostgreSQL real) — BLOQUEANTE

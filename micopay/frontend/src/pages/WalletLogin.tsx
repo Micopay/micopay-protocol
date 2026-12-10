@@ -7,8 +7,10 @@ import { hashPhone } from '../lib/phoneHash';
 import { getAuthToken, getCurrentUser, registerUser, type UserData } from '../services/api';
 import { writeJSON } from '../services/secureStorage';
 import { ApiError } from '../utils/apiError';
+import { PROFILE } from '../network/profile';
+import NetworkSelector from '../components/NetworkSelector';
 
-const HORIZON_URL = import.meta.env.VITE_HORIZON_URL || 'https://horizon-testnet.stellar.org';
+const HORIZON_URL = PROFILE.horizonUrl;
 
 interface WalletLoginProps {
   onLoginSuccess: (user: UserData) => void;
@@ -95,6 +97,9 @@ export default function WalletLogin({ onLoginSuccess }: WalletLoginProps) {
             {needsAccount ? t('walletLogin.pickUsername') : t('walletLogin.connectTitle')}
           </p>
         </div>
+
+        {/* Antes de tener cuenta, como el idioma: se puede entrar directo a testnet. */}
+        <NetworkSelector compact />
 
         {error && (
           <div role="alert" className="bg-red-50 border border-red-200 rounded-sm px-4 py-3">

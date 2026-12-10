@@ -1,7 +1,8 @@
 import axios from 'axios';
 import { readJSON } from '../services/secureStorage';
+import { PROFILE } from '../network/profile';
 
-const BASE_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:3000';
+const BASE_URL = PROFILE.apiUrl;
 
 function redactSensitiveData(obj: any): any {
   if (obj === null || obj === undefined) return obj;

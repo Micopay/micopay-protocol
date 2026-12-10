@@ -20,21 +20,28 @@ def computeVersionCode = { ->
     return new Date().format('yyMMddHH').toInteger()
 }
 
-def stellarNetwork = (System.getenv('MICOPAY_STELLAR_NETWORK')
+// Fase 3 de testnet: el APK trae las DOS redes y la persona elige en Ajustes.
+// MICOPAY_STELLAR_NETWORK solo dice con cual arranca si el plugin todavia no
+// tiene una guardada (la WebView la fija al primer arranque).
+def defaultNetwork = (System.getenv('MICOPAY_STELLAR_NETWORK')
     ?: project.findProperty('micopayStellarNetwork')
-    ?: 'TESTNET').toUpperCase()
-if (!(stellarNetwork in ['TESTNET', 'PUBLIC'])) {
+    ?: 'PUBLIC').toUpperCase()
+if (!(defaultNetwork in ['TESTNET', 'PUBLIC'])) {
     throw new GradleException('MICOPAY_STELLAR_NETWORK must be TESTNET or PUBLIC')
 }
 
-// Escrows que el firmador nativo acepta (lista fija). Salen de
+// Escrows que el firmador nativo acepta (lista fija), uno por red. Salen de
 // frontend/escrow-contracts.json, el mismo archivo que lee Vite; en mainnet solo
 // cambian con un PR. En testnet, MICOPAY_ESCROW_CATALOG_EXTRA (arreglo JSON con
-// la ficha completa) agrega contratos de ensayo; en PUBLIC se ignora.
+// la ficha completa) agrega contratos de ensayo; a mainnet nunca se le suma.
 if (System.getenv('MICOPAY_ESCROW_CONTRACTS') || project.findProperty('micopayEscrowContracts')) {
     throw new GradleException('MICOPAY_ESCROW_CONTRACTS ya no se usa: la lista vive en frontend/escrow-contracts.json')
 }
-def escrowCatalog = { ->
+if (System.getenv('MICOPAY_SEP10_SIGNING_KEY') || project.findProperty('micopaySep10SigningKey')) {
+    throw new GradleException('MICOPAY_SEP10_SIGNING_KEY ya no se usa: la llave de cada red vive en frontend/network-profiles.json')
+}
+def catalogFile = new groovy.json.JsonSlurper().parse(rootProject.file('../escrow-contracts.json'))
+def escrowCatalogFor = { String stellarNetwork ->
     def contractRe = ~/^C[A-Z2-7]{55}$/
     def parse = { raw, where ->
         if (!(raw instanceof Map) || !(raw.contract ==~ contractRe) || !(raw.sac ==~ contractRe)
@@ -43,17 +50,12 @@ def escrowCatalog = { ->
         }
         return raw
     }
-    def file = new groovy.json.JsonSlurper().parse(rootProject.file('../escrow-contracts.json'))
-    def base = (file[stellarNetwork] ?: []).withIndex().collect { raw, i -> parse(raw, "${stellarNetwork}[${i}]") }
+    def base = (catalogFile[stellarNetwork] ?: []).withIndex().collect { raw, i -> parse(raw, "${stellarNetwork}[${i}]") }
     def extraRaw = System.getenv('MICOPAY_ESCROW_CATALOG_EXTRA')
     def extra = []
-    if (extraRaw) {
-        if (stellarNetwork == 'PUBLIC') {
-            logger.warn('MICOPAY_ESCROW_CATALOG_EXTRA se ignora en PUBLIC')
-        } else {
-            extra = new groovy.json.JsonSlurper().parseText(extraRaw).withIndex()
-                .collect { raw, i -> parse(raw, "extra[${i}]") }
-        }
+    if (extraRaw && stellarNetwork == 'TESTNET') {
+        extra = new groovy.json.JsonSlurper().parseText(extraRaw).withIndex()
+            .collect { raw, i -> parse(raw, "extra[${i}]") }
     }
     // El contrato de ensayo que crea operaciones deja al del archivo solo para cerrar.
     def addedCreators = extra.findAll { it.create }.collect { it.asset } as Set
@@ -67,13 +69,21 @@ def escrowCatalog = { ->
         throw new GradleException('escrow-contracts.json: dos contratos crean el mismo activo')
     }
     return entries.collect { "${it.contract}|${it.sac}|${it.create ? 1 : 0}" }.join(',')
-}()
+}
 
-// Llave publica que firma los retos SEP-10. Vacia, la APK no firma inicios de
-// sesion web.
-def sep10SigningKey = System.getenv('MICOPAY_SEP10_SIGNING_KEY')
-    ?: project.findProperty('micopaySep10SigningKey')
-    ?: (stellarNetwork == 'TESTNET' ? 'GDI4RVFVG3O2UVGJDVXIZG3Q2KW5E64LILFMMYENWA25BXLVBK5634RN' : '')
+// Llave publica que firma los retos SEP-10 y dominios de cada red: de
+// frontend/network-profiles.json, los mismos que valida la WebView.
+def profiles = new groovy.json.JsonSlurper().parse(rootProject.file('../network-profiles.json'))
+def profileField = { String stellarNetwork, String field ->
+    def value = profiles[stellarNetwork]?.get(field)
+    if (!(value instanceof String) || value.isEmpty()) {
+        throw new GradleException("network-profiles.json: ${stellarNetwork}.${field} falta")
+    }
+    if (field == 'sep10SigningKey' && !(value ==~ /^G[A-Z2-7]{55}$/)) {
+        throw new GradleException("network-profiles.json: ${stellarNetwork}.sep10SigningKey invalida")
+    }
+    return value
+}
 
 android {
     namespace = "com.micopay.app"
@@ -86,11 +96,13 @@ android {
         versionName "1.0.0"
         resConfigs "es", "en"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField "String", "STELLAR_NETWORK", "\"${stellarNetwork}\""
-        buildConfigField "String", "ESCROW_CATALOG", "\"${escrowCatalog}\""
-        buildConfigField "String", "SEP10_SIGNING_KEY", "\"${sep10SigningKey}\""
-        buildConfigField "String", "SEP10_HOME_DOMAIN", "\"app.micopay.com.mx\""
-        buildConfigField "String", "SEP10_WEB_AUTH_DOMAIN", "\"api.micopay.app\""
+        buildConfigField "String", "DEFAULT_NETWORK", "\"${defaultNetwork}\""
+        ['PUBLIC', 'TESTNET'].each { net ->
+            buildConfigField "String", "ESCROW_CATALOG_${net}", "\"${escrowCatalogFor(net)}\""
+            buildConfigField "String", "SEP10_SIGNING_KEY_${net}", "\"${profileField(net, 'sep10SigningKey')}\""
+            buildConfigField "String", "SEP10_HOME_DOMAIN_${net}", "\"${profileField(net, 'sep10HomeDomain')}\""
+            buildConfigField "String", "SEP10_WEB_AUTH_DOMAIN_${net}", "\"${profileField(net, 'sep10WebAuthDomain')}\""
+        }
         aaptOptions {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }

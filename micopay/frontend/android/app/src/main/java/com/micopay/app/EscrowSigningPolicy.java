@@ -48,7 +48,7 @@ final class EscrowSigningPolicy {
         }
     }
 
-    /** Formato de `BuildConfig.ESCROW_CATALOG`: `CONTRATO|SAC|1` separados por coma. */
+    /** Formato de `BuildConfig.ESCROW_CATALOG_<RED>`: `CONTRATO|SAC|1` separados por coma. */
     static List<Entry> parseCatalog(String encoded) {
         List<Entry> entries = new ArrayList<>();
         if (encoded == null || encoded.isEmpty()) return entries;
