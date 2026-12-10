@@ -6,14 +6,18 @@
  * la autenticación de Access, `no-store` y el manejador de errores. `/me` vive
  * en ese mismo archivo desde A4.
  *
- * Solo lectura, con el login de la consola (db/consoleDb.ts), que después del
- * corte 1C ve las dos redes. El registro de consultas (`user.viewed`, `search.performed`)
- * es A7.
+ * Lee con el login de la consola (db/consoleDb.ts), que después del corte 1C
+ * ve las dos redes. Abrir una ficha y buscar dejan su evento de actividad (A7)
+ * antes de entregar el resultado. Las notas (A6) son la única escritura.
  */
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { consoleDb as db } from '../db/consoleDb.js';
+import { consoleDb as db, consoleWrite } from '../db/consoleDb.js';
 import { decodeCursor, listTrades, type AdminNetwork, type TradeFilter } from '../services/adminTrades.service.js';
-import { getUserDetail, listUsers, search, userExists } from '../services/adminUsers.service.js';
+import { getUserDetail, listUsers, search, searchKind, userExists } from '../services/adminUsers.service.js';
+import type { StaffMember } from '../services/staff.service.js';
+import { addNote, listActivity, listNotes, NOTE_MAX, recordActivity } from '../services/consoleActivity.service.js';
+
+const SEARCH_LABEL = { id: 'ID', address: 'Wallet', phone: 'Teléfono', username: 'Usuario' } as const;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FILTERS: readonly TradeFilter[] = ['all', 'open', 'attention'];
@@ -37,12 +41,20 @@ function validCursor(cursor: string | undefined): boolean {
   }
 }
 
+/** Se guarda qué tipo de búsqueda fue y cuántos resultados dio; nunca el texto. */
+function logSearch(staff: StaffMember, q: string, results: number) {
+  const detail = `${SEARCH_LABEL[searchKind(q)]} · ${results} resultado${results === 1 ? '' : 's'}`;
+  return consoleWrite((tx) => recordActivity(tx, staff, { action: 'search.performed', detail }));
+}
+
 export async function adminUsersRoutes(app: FastifyInstance) {
   app.get('/search', async (request, reply) => {
     const q = ((request.query as Record<string, string | undefined>).q ?? '').trim();
     if (!q) return badRequest(reply, 'Escribe qué buscar.');
     if (q.length > QUERY_MAX) return badRequest(reply, 'La búsqueda es demasiado larga.');
-    return search(db, q);
+    const result = await search(db, q);
+    await logSearch(request.staff!, q, result.users.length + result.trades.length);
+    return result;
   });
 
   app.get('/users', async (request, reply) => {
@@ -50,14 +62,44 @@ export async function adminUsersRoutes(app: FastifyInstance) {
     const q = (query.q ?? '').trim();
     if (q.length > QUERY_MAX) return badRequest(reply, 'La búsqueda es demasiado larga.');
     if (!validCursor(query.cursor)) return badRequest(reply, 'Página no válida.');
-    return listUsers(db, { q: q || null, cursor: query.cursor ?? null });
+    const page = await listUsers(db, { q: q || null, cursor: query.cursor ?? null });
+    if (q && !query.cursor) await logSearch(request.staff!, q, page.items.length);
+    return page;
   });
 
   app.get('/users/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
     if (!UUID.test(id)) return notFound(reply);
     const user = await getUserDetail(db, id);
-    return user ?? notFound(reply);
+    if (!user) return notFound(reply);
+    await consoleWrite((tx) =>
+      recordActivity(tx, request.staff!, { action: 'user.viewed', entity: { type: 'user', id }, userId: id }),
+    );
+    return user;
+  });
+
+  app.get('/users/:id/notes', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!UUID.test(id) || !(await userExists(db, id))) return notFound(reply);
+    return listNotes(db, id);
+  });
+
+  app.post('/users/:id/notes', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!UUID.test(id) || !(await userExists(db, id))) return notFound(reply);
+    const raw = (request.body as { text?: unknown } | null)?.text;
+    const text = typeof raw === 'string' ? raw.trim() : '';
+    if (!text) return badRequest(reply, 'Escribe la nota.');
+    if (text.length > NOTE_MAX) return badRequest(reply, `La nota no puede pasar de ${NOTE_MAX} caracteres.`);
+    const note = await consoleWrite((tx) => addNote(tx, request.staff!, id, text));
+    return reply.status(201).send(note);
+  });
+
+  app.get('/activity', async (request, reply) => {
+    const query = request.query as Record<string, string | undefined>;
+    if (query.userId && !UUID.test(query.userId)) return badRequest(reply, 'Persona no válida.');
+    if (!validCursor(query.cursor)) return badRequest(reply, 'Página no válida.');
+    return listActivity(db, { userId: query.userId ?? null, cursor: query.cursor ?? null });
   });
 
   app.get('/users/:id/trades', async (request, reply) => {

@@ -193,6 +193,14 @@ function escapeLike(s: string): string {
   return s.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
+/** Qué se buscó, para la actividad (sin guardar el texto). Un número cuenta como teléfono. */
+export function searchKind(q: string): 'id' | 'address' | 'phone' | 'username' {
+  const s = q.trim();
+  if (UUID.test(s)) return 'id';
+  if (STELLAR_ADDRESS.test(s)) return 'address';
+  return phoneHashes(s) ? 'phone' : 'username';
+}
+
 /**
  * Condición de búsqueda de personas: ID exacto, dirección Stellar exacta,
  * teléfono (por su huella) o parte del username. Un número también se busca en

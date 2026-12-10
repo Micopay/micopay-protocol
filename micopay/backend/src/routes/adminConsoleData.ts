@@ -6,10 +6,12 @@
  * Cada línea tiene su propio plugin para no editar todos el mismo archivo.
  *
  * Solo lectura, con el login de la consola (db/consoleDb.ts). La cadena solo
- * se lee para la red de este backend: ninguna lectura cruza redes.
+ * se lee para la red de este backend: ninguna lectura cruza redes. Abrir una
+ * operación deja su evento `trade.viewed` (A7) antes de entregarla.
  */
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { consoleDb as db } from '../db/consoleDb.js';
+import { consoleDb as db, consoleWrite } from '../db/consoleDb.js';
+import { recordActivity } from '../services/consoleActivity.service.js';
 import { config } from '../config.js';
 import {
   decodeCursor,
@@ -88,6 +90,13 @@ export async function adminTradesRoutes(app: FastifyInstance) {
       })).trade,
     } : {});
     if (!detail) return reply.status(404).send({ message: 'No existe.' });
+    await consoleWrite((tx) =>
+      recordActivity(tx, request.staff!, {
+        action: 'trade.viewed',
+        entity: { type: 'trade', id },
+        network: network === 'unverified' ? null : network,
+      }),
+    );
     return detail;
   });
 }

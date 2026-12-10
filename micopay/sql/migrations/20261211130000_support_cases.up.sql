@@ -6,8 +6,13 @@
 -- cerró, con qué motivo y con qué nota. Sin fila, el caso está «sin tomar».
 --
 -- Nada aquí escribe en `trades` ni en las fuentes: tomar o cerrar un caso
--- nunca cambia la operación, su estado ni los fondos. La referencia a
--- `trades(id)` es solo eso, una referencia.
+-- nunca cambia la operación, su estado ni los fondos. La referencia a la
+-- operación es solo eso, una referencia, y lleva su red: `(trade_id, network)`
+-- apunta a `trades(id, network)`, como las demás hijas de trades después del
+-- corte 1C, así que un caso nunca dice una red distinta a la de su operación.
+-- Una operación sin red acreditada (`unverified`) no genera casos.
+--
+-- Solo la consola la lee y la escribe (migración 20261211140000).
 
 CREATE TABLE IF NOT EXISTS support_cases (
   id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -16,10 +21,9 @@ CREATE TABLE IF NOT EXISTS support_cases (
   -- La fila de la fuente: la operación para discrepancy, claim y cash_report;
   -- la disputa para dispute. El id público del caso es `<kind>:<source_id>`.
   source_id           TEXT NOT NULL CHECK (btrim(source_id) <> ''),
-  trade_id            UUID NOT NULL REFERENCES trades(id),
-  -- Copiada de la operación al tomar el caso. NULL = la operación no tiene
-  -- red acreditada todavía (filas históricas): no aparece al filtrar por red.
-  network             TEXT CHECK (network IN ('public', 'testnet')),
+  trade_id            UUID NOT NULL,
+  -- Copiada de la operación al tomar el caso.
+  network             micopay_network NOT NULL CHECK (network IN ('public', 'testnet')),
   status              TEXT NOT NULL CHECK (status IN ('in_progress', 'closed')),
   assignee_staff_id   UUID REFERENCES staff_members(id),
   taken_at            TIMESTAMPTZ,
@@ -31,6 +35,8 @@ CREATE TABLE IF NOT EXISTS support_cases (
   created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 
+  CONSTRAINT support_cases_trade_network_fkey
+    FOREIGN KEY (trade_id, network) REFERENCES trades (id, network),
   -- Un caso, una fila: si dos operadores lo toman a la vez, queda uno solo.
   CONSTRAINT support_cases_source_key UNIQUE (kind, source_id),
   -- En atención = alguien lo tomó.

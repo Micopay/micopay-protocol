@@ -35,7 +35,7 @@ const MIGRATION = "20261205120000_staff_members";
 // Migraciones posteriores con llaves foráneas a staff_members. Como en un
 // rollback real, se bajan antes que A3 y se vuelven a subir después; si se
 // agrega otra que referencie staff_members, va aquí (o el down de A3 falla).
-const DEPENDENT_MIGRATIONS = ["20261208150000_support_cases"];
+const DEPENDENT_MIGRATIONS = ["20261211130000_support_cases", "20261211140000_console_writer"];
 const ISSUER = "https://micopay.cloudflareaccess.com";
 // Los eventos son de solo inserción y no se pueden limpiar: cada corrida usa
 // correos y subjects propios para no confundirse con corridas anteriores.

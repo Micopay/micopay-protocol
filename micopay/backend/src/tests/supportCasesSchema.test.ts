@@ -24,7 +24,7 @@ import { addStaffMember } from '../services/staff.service.js';
 import { canCloseCase, caseId, parseCaseId } from '../services/supportCases.rules.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const MIGRATION = resolve(HERE, '../../../sql/migrations/20261208150000_support_cases');
+const MIGRATION = resolve(HERE, '../../../sql/migrations/20261211130000_support_cases');
 const RUN = Date.now().toString(36);
 
 const isCode = (code: string) => (e: any) => e?.code === code;
@@ -92,7 +92,7 @@ async function main() {
   // ── La base rechaza estados incoherentes ─────────────────────────────────
   {
     const insert = (fields: Record<string, unknown>) => {
-      const row = { kind: 'dispute', source_id: randomUUID(), trade_id: trade, status: 'in_progress',
+      const row = { kind: 'dispute', source_id: randomUUID(), trade_id: trade, network: 'testnet', status: 'in_progress',
         assignee_staff_id: staff.id, taken_at: new Date(), ...fields };
       const cols = Object.keys(row);
       return db.execute(
@@ -116,6 +116,8 @@ async function main() {
     await rejects(insert({ ...closed, close_note: 'x'.repeat(2001) }), isCode('23514'), 'nota de más de 2000');
     await rejects(insert({ ...closed, close_note: '' }), isCode('23514'), 'nota vacía');
     await rejects(insert({ trade_id: randomUUID() }), isCode('23503'), 'operación que no existe');
+    await rejects(insert({ network: 'public' }), isCode('23503'), 'una red distinta a la de su operación');
+    await rejects(insert({ network: null }), isCode('23502'), 'sin red');
     console.log('  ✓ la base rechaza estados incoherentes, valores fuera de lista y notas inválidas');
   }
 
