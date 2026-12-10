@@ -204,9 +204,11 @@ export async function userRoutes(app: FastifyInstance) {
       // C0: la app muestra el nivel vigente, no la caché `users.kyc_level`.
       const kycLevel = user ? await getEffectiveKycLevel(userId) : 0;
 
+      // Material que nunca va al cliente: llaves demo cifradas y el token de push.
+      const { demo_secret_enc, demo_secret_nonce, demo_secret_key_version, push_token, ...profile } = user ?? {};
       return {
         user: {
-          ...user,
+          ...(user ? profile : user),
           kyc_level: kycLevel,
           trades_completed: completed,
           completion_rate: completionRate,
