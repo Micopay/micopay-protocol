@@ -9,6 +9,9 @@
  *    respuesta cortada sin completar (revisión de Codex, fase 2).
  * 5. Testnet no borra a la persona, que es la misma en mainnet, y el perfil no
  *    lleva material secreto.
+ * 6. Una sola app con selector de red (plan §6.5): el mismo token recibe avisos
+ *    de los dos backends. Los de testnet se distinguen, y un token que falla no
+ *    borra el que la app guardó mientras tanto (Codex §10.11).
  */
 import { strictEqual, ok, rejects } from "assert";
 import http from "node:http";
@@ -22,6 +25,7 @@ import { userRoutes } from "../routes/users.js";
 import { assertDbLoginForNetwork, expectedDbLogin } from "../db/networkLogin.js";
 import { adminRoutes } from "../routes/admin.js";
 import { AppError } from "../utils/errors.js";
+import { setMessagingForTests, sendTradeUpdateNotification } from "../services/push.service.js";
 
 const TESTNET_HOST = "api-testnet.micopay.app";
 
@@ -253,12 +257,60 @@ async function testTestnetKeepsThePersonWhole() {
   }
 }
 
+async function testPushWithOneAppForBothNetworks() {
+  const suffix = Math.random().toString(36).slice(2, 8);
+  const user = await db.getOne<{ id: string }>(
+    `INSERT INTO users (stellar_address, username, phone_hash, is_suspended, push_token)
+     VALUES ($1, $2, $3, false, $4) RETURNING id`,
+    [`G${"T".repeat(49)}${suffix}`, `fase2_push_${suffix}`, `h_push_${suffix}`, "tok_viejo"],
+  );
+  const tokenOf = async () =>
+    (await db.getOne<{ push_token: string | null }>("SELECT push_token FROM users WHERE id = $1", [user!.id]))?.push_token ?? null;
+  const notRegistered = () => Object.assign(new Error("not registered"), { code: "messaging/registration-token-not-registered" });
+  const payload = { tradeId: "t-push", kind: "completed" as const, amountMxn: 100 };
+
+  const sent: any[] = [];
+  const original = config.stellarNetwork;
+  try {
+    setMessagingForTests({ send: async (msg: any) => { sent.push(msg); return "id"; } });
+    Object.assign(config, { stellarNetwork: "TESTNET" });
+    ok(await sendTradeUpdateNotification(user!.id, payload));
+    strictEqual(sent[0].notification.title, "[Testnet] Operación completada");
+    strictEqual(sent[0].data.network, "testnet");
+    Object.assign(config, { stellarNetwork: "PUBLIC" });
+    ok(await sendTradeUpdateNotification(user!.id, payload));
+    strictEqual(sent[1].notification.title, "Operación completada");
+    strictEqual(sent[1].data.network, "public");
+    console.log("  ✓ el aviso dice su red, y el de testnet se distingue en el título");
+
+    // Mientras el envío al token viejo iba y venía, la app guardó uno nuevo.
+    setMessagingForTests({
+      send: async () => {
+        await db.execute("UPDATE users SET push_token = $1 WHERE id = $2", ["tok_nuevo", user!.id]);
+        throw notRegistered();
+      },
+    });
+    strictEqual(await sendTradeUpdateNotification(user!.id, payload), false);
+    strictEqual(await tokenOf(), "tok_nuevo", "el token nuevo no se borra");
+
+    // Sin carrera, el token muerto sí se limpia.
+    setMessagingForTests({ send: async () => { throw notRegistered(); } });
+    strictEqual(await sendTradeUpdateNotification(user!.id, payload), false);
+    strictEqual(await tokenOf(), null, "el token que falló se limpia");
+    console.log("  ✓ un token que falla solo se borra si sigue siendo el guardado");
+  } finally {
+    Object.assign(config, { stellarNetwork: original });
+    setMessagingForTests(null);
+  }
+}
+
 async function main() {
   await testProxyRoutesByHost();
   await testProxyNeverWaitsForTestnet();
   await testDbLoginMustMatchNetwork();
   await testComplianceTriggerIsMainnetOnly();
   await testTestnetKeepsThePersonWhole();
+  await testPushWithOneAppForBothNetworks();
   console.log("\nAll testnet fase 2 tests passed.\n");
   process.exit(0);
 }
