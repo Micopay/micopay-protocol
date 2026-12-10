@@ -396,6 +396,20 @@ async function main(): Promise<void> {
     strictEqual(await code(writer.query('SELECT 1 FROM users')), '42501', 'ni lee personas');
     strictEqual(await code(writer.query('UPDATE support_cases SET kind = $1', ['claim'])), '42501', 'ni cambia de qué es el caso');
     strictEqual(await code(writer.query('DELETE FROM user_admin_notes')), '42501');
+    // Alta por correo: el escritor vincula a un pendiente solo con console_link_staff.
+    const pendingId = (await withClient(urlFor('micopay_migrator'), (c) => c.query(
+      `INSERT INTO staff_members (issuer, name, email) VALUES ('https://x.cloudflareaccess.com', 'Pendiente', $1)
+       RETURNING id`, [`pend-${RUN}@micopay.com.mx`]))).rows[0].id;
+    strictEqual(await code(writer.query(`UPDATE staff_members SET subject = 'x' WHERE id = $1`, [pendingId])), '42501',
+      'el escritor no cambia operadores directo');
+    strictEqual(await code(consola.query(`SELECT * FROM console_link_staff('https://x.cloudflareaccess.com', 'y', $1)`,
+      [`pend-${RUN}@micopay.com.mx`])), '42501', 'la consola de lectura no vincula');
+    const link = (sub: string, email: string) =>
+      writer.query(`SELECT id, subject FROM console_link_staff('https://x.cloudflareaccess.com', $1, $2)`, [sub, email]);
+    deepStrictEqual((await link(`pend-sub-${RUN}`, `PEND-${RUN}@micopay.com.mx`)).rows, [{ id: pendingId, subject: `pend-sub-${RUN}` }],
+      'el escritor vincula al pendiente con su correo');
+    strictEqual((await link(`otro-sub-${RUN}`, `pend-${RUN}@micopay.com.mx`)).rowCount, 0, 'y no lo reasigna después');
+    strictEqual((await link(`x-${RUN}`, `rls-${RUN}@micopay.com.mx`)).rowCount, 0, 'ni toca a un operador ya vinculado');
     strictEqual((await consola.query('SELECT 1 FROM user_admin_notes WHERE user_id = $1', [buyer])).rowCount, 1, 'la consola lee las notas');
     strictEqual((await consola.query('SELECT 1 FROM support_cases WHERE trade_id = $1', [T.test])).rowCount, 1, 'y los casos');
     // La lista de casos (adminConsoleCases.ts) tal cual: une disputas, reclamos y personas.

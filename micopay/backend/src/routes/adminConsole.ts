@@ -12,6 +12,10 @@
  *   buscado en `staff_members` por (issuer, subject). Dado de baja → 403 en la
  *   siguiente petición, sin esperar a que venza su token. Si la consulta falla
  *   → se niega (503), nunca se deja pasar.
+ * - Primer acceso de un operador dado de alta solo con su correo: si nadie
+ *   tiene ese (issuer, subject), se vincula al operador activo y pendiente
+ *   con el correo del token (`linkPendingStaff`). Un correo que ya tiene otro
+ *   `subject` se rechaza: no se reasigna.
  * - `Authorization` (el token de la app) se ignora por completo.
  * - `Cache-Control: no-store` en todas las respuestas, errores incluidos.
  * - Toda escritura exige el `Origin` exacto de la consola (CONSOLE_ORIGIN): una
@@ -23,7 +27,7 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '../config.js';
-import { consoleDb } from '../db/consoleDb.js';
+import { consoleDb, consoleWrite } from '../db/consoleDb.js';
 import {
   AccessTokenError,
   createAccessVerifier,
@@ -32,7 +36,7 @@ import {
 import { adminTradesRoutes, adminAgentsRoutes } from './adminConsoleData.js';
 import { adminUsersRoutes } from './adminConsoleUsers.js';
 import { adminCasesRoutes } from './adminConsoleCases.js';
-import type { StaffMember } from '../services/staff.service.js';
+import { linkPendingStaff, type StaffMember } from '../services/staff.service.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -42,6 +46,8 @@ declare module 'fastify' {
 }
 
 export const ACCESS_HEADER = 'cf-access-jwt-assertion';
+
+const STAFF_COLUMNS = 'id, issuer, subject, name, email, status, created_at, updated_at, disabled_at';
 
 /** MVP: permisos fijos de consulta y notas (tipo `Me` del contrato). */
 const MVP_PERMISSIONS = ['read', 'notes'] as const;
@@ -79,12 +85,32 @@ export async function adminConsoleRoutes(app: FastifyInstance, opts: AdminConsol
     }
 
     let staff: StaffMember | null;
-    try {
-      staff = await consoleDb.getOne<StaffMember>(
-        `SELECT id, issuer, subject, name, email, status, created_at, updated_at, disabled_at
-           FROM staff_members WHERE issuer = $1 AND subject = $2`,
+    let linked = false;
+    let emailTaken = false;
+    const bySubject = () =>
+      consoleDb.getOne<StaffMember>(
+        `SELECT ${STAFF_COLUMNS} FROM staff_members WHERE issuer = $1 AND subject = $2`,
         [identity.issuer, identity.subject],
       );
+    try {
+      staff = await bySubject();
+      if (!staff && identity.email) {
+        const email = identity.email;
+        staff = await consoleWrite((tx) =>
+          linkPendingStaff(tx, { issuer: identity.issuer, subject: identity.subject, email }),
+        );
+        linked = !!staff;
+        // Dos peticiones del primer acceso a la vez: la otra ya lo vinculó.
+        if (!staff) staff = await bySubject();
+        if (!staff) {
+          // Solo para el log: ¿el correo ya es de un operador con otra identidad?
+          const other = await consoleDb.getOne<{ subject: string | null }>(
+            `SELECT subject FROM staff_members WHERE lower(email) = lower($1)`,
+            [email],
+          );
+          emailTaken = !!other?.subject;
+        }
+      }
     } catch (err) {
       // Sin base no se sabe si sigue activo: se niega.
       request.log.error({ err }, 'admin-console: falló la consulta de staff_members');
@@ -92,10 +118,22 @@ export async function adminConsoleRoutes(app: FastifyInstance, opts: AdminConsol
     }
     if (!staff || staff.status !== 'active') {
       request.log.warn(
-        { subject: identity.subject, found: !!staff, status: staff?.status },
+        {
+          subject: identity.subject,
+          email: identity.email,
+          found: !!staff,
+          status: staff?.status,
+          ...(emailTaken && { emailLinkedToOtherSubject: true }),
+        },
         'admin-console: identidad válida sin operador activo',
       );
       throw new ConsoleDenied(403, 'No tienes acceso a la consola.');
+    }
+    if (linked) {
+      request.log.info(
+        { staffId: staff.id, subject: identity.subject, email: identity.email },
+        'admin-console: operador vinculado en su primer acceso',
+      );
     }
     request.staff = staff;
   }

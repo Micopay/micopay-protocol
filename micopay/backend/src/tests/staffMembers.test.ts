@@ -8,6 +8,9 @@
  * - Dar de baja deja al operador `disabled`, no lo borra; y la base rechaza
  *   el DELETE aunque alguien lo intente a mano.
  * - El script es la puerta real: se prueba corriéndolo como proceso.
+ * - Alta solo con el correo: el operador queda pendiente (`subject` NULL) y
+ *   el script toma el emisor de CF_ACCESS_TEAM_DOMAIN. El vínculo en el primer
+ *   acceso se prueba en adminConsoleAuth.test.ts.
  *
  * Corre contra PostgreSQL REAL a propósito, como A1: el store en memoria no
  * tiene transacciones, ni CHECK, ni triggers. Sin PostgreSQL falla en vez de
@@ -35,7 +38,12 @@ const MIGRATION = "20261205120000_staff_members";
 // Migraciones posteriores con llaves foráneas a staff_members. Como en un
 // rollback real, se bajan antes que A3 y se vuelven a subir después; si se
 // agrega otra que referencie staff_members, va aquí (o el down de A3 falla).
-const DEPENDENT_MIGRATIONS = ["20261211130000_support_cases", "20261211140000_console_writer"];
+const DEPENDENT_MIGRATIONS = [
+  "20261211130000_support_cases",
+  "20261211140000_console_writer",
+  "20261212130000_staff_link_by_email",
+];
+const LINK_MIGRATION = "20261212130000_staff_link_by_email";
 const ISSUER = "https://micopay.cloudflareaccess.com";
 // Los eventos son de solo inserción y no se pueden limpiar: cada corrida usa
 // correos y subjects propios para no confundirse con corridas anteriores.
@@ -115,6 +123,49 @@ async function testMigracionBajaYSube() {
   }
   ok(await tableExists(), "la tabla real sigue ahí después de la prueba");
   console.log("  ✓ la migración baja limpia y vuelve a subir");
+}
+
+async function testAltaPorCorreoQuedaPendiente() {
+  const { subject: _sinSubject, ...p } = person("pendiente");
+  const m = await addStaffMember(p);
+  strictEqual(m.subject, null, "sin subject: pendiente de su primer acceso");
+  strictEqual(m.status, "active", "pero activo, para poder vincularse");
+  const ev = await events(m.id);
+  strictEqual(ev.length, 1, "el alta deja su evento");
+  strictEqual(ev[0].details.subject, null, "y el evento dice que está pendiente");
+
+  // Varios pendientes a la vez: UNIQUE (issuer, subject) no choca con NULL.
+  const otro = await addStaffMember({ ...person("pendiente2"), subject: null });
+  strictEqual(otro.subject, null);
+  // El correo sigue siendo único, pendiente o no.
+  await rejects(addStaffMember({ ...p, name: "Otro" }), (e: any) => e?.code === "STAFF_ALREADY_EXISTS");
+  console.log("  ✓ alta solo con el correo: queda activo y pendiente, con su evento; el correo sigue siendo único");
+}
+
+async function testReversoDelVinculoConPendientes() {
+  const sql = (dir: "up" | "down") => readFileSync(resolve(MIGRATIONS, `${LINK_MIGRATION}.${dir}.sql`), "utf-8");
+  const client = await pool!.connect();
+  try {
+    await client.query("BEGIN");
+    const { subject: _s, ...p } = person("reverso");
+    const id = (await client.query(
+      `INSERT INTO staff_members (issuer, name, email) VALUES ($1, $2, $3) RETURNING id`,
+      [p.issuer, p.name, p.email],
+    )).rows[0].id;
+    await client.query(sql("down"));
+    const row = (await client.query("SELECT subject FROM staff_members WHERE id = $1", [id])).rows[0];
+    strictEqual(row.subject, `pendiente-sin-vincular:${id}`, "el pendiente recibe un subject de relleno, no se borra");
+    const nullable = (await client.query(
+      `SELECT is_nullable FROM information_schema.columns WHERE table_name = 'staff_members' AND column_name = 'subject'`,
+    )).rows[0].is_nullable;
+    strictEqual(nullable, "NO", "y subject vuelve a ser NOT NULL");
+    await client.query(sql("up"));
+    await client.query(sql("up"));
+  } finally {
+    await client.query("ROLLBACK");
+    client.release();
+  }
+  console.log("  ✓ el reverso del alta por correo no borra pendientes y la migración se puede reaplicar");
 }
 
 async function testAltaDejaOperadorActivoYSuEvento() {
@@ -313,6 +364,31 @@ async function testElScriptDaDeAltaYDeBajaConEvento() {
   console.log("  ✓ el script da de alta y de baja, con sus eventos, y falla con código 1");
 }
 
+async function testElScriptDaDeAltaSoloConElCorreo() {
+  const { subject: _s, ...p } = person("script-correo");
+  const alta = runScript(
+    ["add", "--name", p.name, "--email", p.email, "--by", "Eric"],
+    { ...process.env, CF_ACCESS_TEAM_DOMAIN: ISSUER },
+  );
+  strictEqual(alta.status, 0, `el alta por correo termina bien: ${alta.stderr}`);
+  ok(alta.stdout.includes("Pendiente"), "y dice que queda pendiente");
+  const row = await db.getOne<{ issuer: string; subject: string | null }>(
+    "SELECT issuer, subject FROM staff_members WHERE email = $1",
+    [p.email],
+  );
+  strictEqual(row?.issuer, ISSUER, "el emisor sale de CF_ACCESS_TEAM_DOMAIN");
+  strictEqual(row?.subject, null, "sin subject");
+
+  const sinEmisor = runScript(
+    ["add", "--name", "x", "--email", `sin-emisor.${RUN}@micopay.com.mx`, "--by", "Eric"],
+    { ...process.env, CF_ACCESS_TEAM_DOMAIN: undefined },
+  );
+  strictEqual(sinEmisor.status, 1, "sin --issuer ni CF_ACCESS_TEAM_DOMAIN no corre");
+  ok(sinEmisor.stderr.includes("CF_ACCESS_TEAM_DOMAIN"), "y dice por qué");
+  strictEqual(await staffCount(`sin-emisor.${RUN}@micopay.com.mx`), 0, "sin escribir nada");
+  console.log("  ✓ el script da de alta solo con el correo, con el emisor de CF_ACCESS_TEAM_DOMAIN");
+}
+
 async function testElScriptNoCorreSinPostgres() {
   const env = { ...process.env, DATABASE_URL: undefined };
   const r = runScript(
@@ -333,6 +409,8 @@ async function main() {
   console.log("A3 · staff_members contra PostgreSQL\n");
   await testMigracionBajaYSube();
   await testAltaDejaOperadorActivoYSuEvento();
+  await testAltaPorCorreoQuedaPendiente();
+  await testReversoDelVinculoConPendientes();
   await testAltaRepetidaSeRechazaSinEvento();
   await testDatosInvalidosNoEscribenNada();
   await testBajaDejaDisabledNoBorrado();
@@ -340,6 +418,7 @@ async function main() {
   await testLaBaseRechazaBorrarYEstadosInvalidos();
   await testSinEventoNoHayCambio();
   await testElScriptDaDeAltaYDeBajaConEvento();
+  await testElScriptDaDeAltaSoloConElCorreo();
   await testElScriptNoCorreSinPostgres();
   console.log("\nAll A3 staff_members tests passed.\n");
   await pool.end();
