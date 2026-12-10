@@ -398,6 +398,10 @@ async function main(): Promise<void> {
     strictEqual(await code(writer.query('DELETE FROM user_admin_notes')), '42501');
     strictEqual((await consola.query('SELECT 1 FROM user_admin_notes WHERE user_id = $1', [buyer])).rowCount, 1, 'la consola lee las notas');
     strictEqual((await consola.query('SELECT 1 FROM support_cases WHERE trade_id = $1', [T.test])).rowCount, 1, 'y los casos');
+    // La lista de casos (adminConsoleCases.ts) tal cual: une disputas, reclamos y personas.
+    const { listCases } = await import('../services/supportCases.service.js');
+    ok((await listCases(reader, { network: 'testnet', status: 'in_progress' })).items.some((c: any) => c.tradeId === T.test),
+      'la consola lista los casos');
     strictEqual(await code(consola.query(`INSERT INTO user_admin_notes (user_id, author_staff_id, body) VALUES ($1, $2, 'x')`, [buyer, staffId])),
       '42501', 'la consola de lectura no escribe notas');
     for (const app of [pub, again]) {
