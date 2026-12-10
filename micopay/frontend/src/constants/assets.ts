@@ -1,9 +1,10 @@
 import i18n from '../i18n';
+import { PROFILE } from '../network/profile';
 
 const tr = (key: string, options?: Record<string, unknown>) => i18n.t(key, options);
 
 // Central registry of the assets the wallet can hold / send / receive.
-// Issuers come from env so testnet/mainnet swap without code changes.
+// Los emisores salen del perfil de la red activa (network/profile.ts).
 
 /* Sin campo `color`: en el sistema "Mercado / Rótulo" el color significa
    digital-vs-efectivo, no "qué token". El activo se distingue por su CÓDIGO.
@@ -23,8 +24,8 @@ export interface AssetDef {
   note?: string;
 }
 
-const USDC_ISSUER = import.meta.env.VITE_USDC_ISSUER as string | undefined;
-const CETES_ISSUER = import.meta.env.VITE_CETES_ISSUER as string | undefined;
+const USDC_ISSUER = PROFILE.usdcIssuer ?? undefined;
+const CETES_ISSUER = PROFILE.cetesIssuer ?? undefined;
 
 // Los textos son getters: se leen al pintar, asi siguen el idioma activo.
 export const ASSETS: AssetDef[] = [

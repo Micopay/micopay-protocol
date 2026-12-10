@@ -13,11 +13,12 @@ import {
   useEscrowAssetEstimate,
 } from '../hooks/useEscrowAssetEstimate';
 import i18n from '../i18n';
+import { PROFILE } from '../network/profile';
 
 const tr = (key: string, options?: Record<string, unknown>) => i18n.t(key, options);
 
-/** Emisor del dolar digital del escrow (VITE_USDC_ISSUER). */
-const USDC_ISSUER = import.meta.env.VITE_USDC_ISSUER as string | undefined;
+/** Emisor del dolar digital del escrow en la red activa (network-profiles.json). */
+const USDC_ISSUER = PROFILE.usdcIssuer ?? undefined;
 
 /* WP-C del plan de selector de activo (docs/PLAN_SELECTOR_ACTIVO_2026-09-14.md).
 

@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import i18n from '../i18n';
+import { ACTIVE_ROW_NETWORK, type RowNetwork } from '../network/profile';
 
 const tr = (key: string, options?: Record<string, unknown>) => i18n.t(key, options);
 
@@ -32,6 +33,18 @@ export function routeForNotification(data: Record<string, unknown> | undefined):
   // El saldo nuevo se ve en el inicio.
   if (type === 'payment_received') return '/';
   return null;
+}
+
+/**
+ * Fase 3 de testnet (§6.5): el mismo telefono recibe avisos de las dos redes
+ * (un solo Firebase) y cada aviso trae `network`. Uno de la otra red no abre
+ * su pantalla aqui: esa operacion no existe en este servidor. Devuelve la red
+ * del aviso si es otra; null si es de esta o no la dice (avisos viejos).
+ */
+export function otherNetworkOf(data: Record<string, unknown> | undefined, active: RowNetwork = ACTIVE_ROW_NETWORK): RowNetwork | null {
+  const network = data?.network;
+  if (network !== 'public' && network !== 'testnet') return null;
+  return network === active ? null : network;
 }
 
 function isSupported(): boolean {
@@ -73,6 +86,8 @@ export async function startPush(handlers: {
   askPermission: boolean;
   onToken: (pushToken: string) => void;
   onOpen: (route: string) => void;
+  /** Se toco un aviso de la otra red: ofrecer cambiar, nunca abrirlo aqui. */
+  onOtherNetwork?: (network: RowNetwork) => void;
 }): Promise<() => void> {
   const noop = () => {};
   if (!isSupported()) return noop;
@@ -116,6 +131,11 @@ export async function startPush(handlers: {
       console.warn('[push] No se pudo registrar el telefono', err.error);
     }),
     PushNotifications.addListener('pushNotificationActionPerformed', (action) => {
+      const other = otherNetworkOf(action.notification.data);
+      if (other) {
+        handlers.onOtherNetwork?.(other);
+        return;
+      }
       const route = routeForNotification(action.notification.data);
       if (route) handlers.onOpen(route);
     }),

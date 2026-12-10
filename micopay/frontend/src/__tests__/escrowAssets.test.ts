@@ -48,8 +48,9 @@ describe('ESCROW_ASSET_OPTIONS', () => {
     expect(getDefaultEscrowAsset().enabled).toBe(true);
   });
 
-  it('only XLM on Stellar is enabled (mirrors backend ENABLED_ESCROW_ASSETS)', () => {
-    expect(ESCROW_ASSET_OPTIONS.filter((o) => o.enabled).map((o) => o.key)).toEqual(['stellar:XLM']);
+  it('enables exactly the escrows of the active network profile (mirrors backend ESCROW_CONTRACTS)', () => {
+    // Perfil TESTNET de network-profiles.json: USDC y XLM.
+    expect(ESCROW_ASSET_OPTIONS.filter((o) => o.enabled).map((o) => o.key)).toEqual(['stellar:XLM', 'stellar:USDC']);
   });
 
   it('keeps the same code on different networks as distinct options', () => {

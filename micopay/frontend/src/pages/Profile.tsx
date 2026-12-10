@@ -11,6 +11,7 @@ import {
   type CurrentUserProfile,
 } from "../services/api";
 import { setLanguage } from "../i18n";
+import NetworkSelector from "../components/NetworkSelector";
 import i18n from '../i18n';
 import { localizeServerMessage } from '../utils/apiError';
 
@@ -418,6 +419,11 @@ const Profile = ({ token, username, devicePublicKey, onBack, onDeleted, onLogout
                       </button>
                     ))}
                   </div>
+                </section>
+
+                {/* Fase 3 de testnet: la misma app en las dos redes. */}
+                <section className="bg-papel rounded-sm p-5 border-2 border-tinta/60 ">
+                  <NetworkSelector />
                 </section>
 
                 {/* RED-2: Red MicoPay. La tarjeta cambia segun la pertenencia REAL,

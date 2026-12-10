@@ -19,6 +19,13 @@ import AssetSelector from '../components/AssetSelector';
 import CashoutRequest from '../pages/CashoutRequest';
 import DepositRequest from '../pages/DepositRequest';
 
+// Un perfil con escrow solo de XLM: asi hay una opcion de Stellar deshabilitada
+// (USDC) para probar que no se puede elegir. Los perfiles reales hoy traen los dos.
+vi.mock('../network/profile', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../network/profile')>();
+  return { ...real, PROFILE: { ...real.PROFILE, escrowAssets: ['XLM'] } };
+});
+
 vi.mock('../services/api', () => ({
   getEscrowAssetRate: vi.fn(async () => ({ rate: 3.263255 })),
 }));

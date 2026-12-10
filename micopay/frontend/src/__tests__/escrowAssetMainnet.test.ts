@@ -1,41 +1,29 @@
 /**
- * Build de mainnet: la instancia del escrow bloquea USDC. El catalogo habilita
- * solo ese activo y el guard del bloqueo lo deja pasar sin preparar nada.
+ * Escrows por red (fase 3 de testnet): los activos que se pueden bloquear y el
+ * de por defecto salen del perfil de la red elegida (network-profiles.json),
+ * no de variables del .env. Fija que cada red ofrece solo lo suyo y que un
+ * activo sin contrato que cree operaciones en la lista fija no se ofrece
+ * aunque el perfil lo pida (despues no se firmaria).
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-describe('VITE_ESCROW_ASSET_CODE=USDC', () => {
-  beforeEach(() => {
-    vi.resetModules();
-    vi.stubEnv('VITE_ESCROW_ASSET_CODE', 'USDC');
-  });
-  afterEach(() => vi.unstubAllEnvs());
-
-  it('habilita solo USDC en Stellar y lo usa como default', async () => {
-    const m = await import('../constants/escrowAssets');
-    expect(m.ESCROW_ASSET_OPTIONS.filter((o) => o.enabled).map((o) => o.key)).toEqual(['stellar:USDC']);
-    expect(m.getDefaultEscrowAsset().code).toBe('USDC');
-  });
-
-  it('el guard deja bloquear USDC y detiene XLM', async () => {
-    const { assertNoClientPreparationForLock, EscrowAssetNotLockableError } = await import('../utils/escrowLock');
-    expect(() => assertNoClientPreparationForLock('USDC')).not.toThrow();
-    expect(() => assertNoClientPreparationForLock('XLM')).toThrow(EscrowAssetNotLockableError);
-  });
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.doUnmock('../network/profile');
+  vi.resetModules();
 });
 
-describe('VITE_ESCROW_ASSETS=USDC,XLM', () => {
+describe('perfil PUBLIC', () => {
   beforeEach(() => {
     vi.resetModules();
-    vi.stubEnv('VITE_ESCROW_ASSETS', 'USDC,XLM');
-    vi.stubEnv('VITE_ESCROW_ASSET_CODE', 'USDC');
+    vi.stubEnv('VITE_DEFAULT_NETWORK', 'PUBLIC');
   });
-  afterEach(() => vi.unstubAllEnvs());
 
-  it('habilita los dos en Stellar, con USDC por defecto', async () => {
+  it('habilita USDC y XLM, con USDC por defecto', async () => {
     const m = await import('../constants/escrowAssets');
     expect(m.ESCROW_ASSET_OPTIONS.filter((o) => o.enabled).map((o) => o.key)).toEqual(['stellar:XLM', 'stellar:USDC']);
     expect(m.DEFAULT_ESCROW_ASSET_KEY).toBe('stellar:USDC');
+    expect(m.getDefaultEscrowAsset().code).toBe('USDC');
   });
 
   it('el guard deja bloquear ambos y detiene MXNe', async () => {
@@ -45,34 +33,23 @@ describe('VITE_ESCROW_ASSETS=USDC,XLM', () => {
     expect(() => assertNoClientPreparationForLock('MXNe')).toThrow(EscrowAssetNotLockableError);
   });
 
-  it('el default fuera de la lista cae al primero desplegado', async () => {
-    vi.stubEnv('VITE_ESCROW_ASSET_CODE', 'MXNE');
+  it('las variables viejas del .env ya no cambian los activos', async () => {
+    vi.stubEnv('VITE_ESCROW_ASSETS', 'XLM');
+    vi.stubEnv('VITE_ESCROW_ASSET_CODE', 'XLM');
     const m = await import('../constants/escrowAssets');
     expect(m.DEFAULT_ESCROW_ASSET_KEY).toBe('stellar:USDC');
   });
 });
 
-describe('build PUBLIC con el contrato de USDC en la lista', () => {
-  beforeEach(() => {
+describe('perfil que pide un activo sin contrato', () => {
+  it('no lo ofrece y cae al siguiente con contrato', async () => {
     vi.resetModules();
-    vi.stubEnv('VITE_STELLAR_NETWORK', 'PUBLIC');
-    vi.stubEnv('VITE_NETWORK_PASSPHRASE', 'Public Global Stellar Network ; September 2015');
-  });
-  afterEach(() => vi.unstubAllEnvs());
-
-  it('si el .env pide solo XLM, no ofrece USDC aunque este en la lista', async () => {
-    vi.stubEnv('VITE_ESCROW_ASSETS', 'XLM');
-    vi.stubEnv('VITE_ESCROW_ASSET_CODE', 'XLM');
+    vi.doMock('../network/profile', async (importOriginal) => {
+      const real = await importOriginal<typeof import('../network/profile')>();
+      return { ...real, PROFILE: { ...real.PROFILE, escrowAssets: ['MXNE', 'XLM'] } };
+    });
     const m = await import('../constants/escrowAssets');
     expect(m.ESCROW_ASSET_OPTIONS.filter((o) => o.enabled).map((o) => o.key)).toEqual(['stellar:XLM']);
     expect(m.DEFAULT_ESCROW_ASSET_KEY).toBe('stellar:XLM');
-  });
-
-  it('ofrece USDC cuando el .env lo pide', async () => {
-    vi.stubEnv('VITE_ESCROW_ASSETS', 'USDC,XLM');
-    vi.stubEnv('VITE_ESCROW_ASSET_CODE', 'USDC');
-    const m = await import('../constants/escrowAssets');
-    expect(m.ESCROW_ASSET_OPTIONS.filter((o) => o.enabled).map((o) => o.key)).toEqual(['stellar:XLM', 'stellar:USDC']);
-    expect(m.DEFAULT_ESCROW_ASSET_KEY).toBe('stellar:USDC');
   });
 });

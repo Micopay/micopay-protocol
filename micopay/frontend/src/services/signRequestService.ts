@@ -5,11 +5,14 @@ import { getPublicKey, signTransactionXdr } from '../lib/keystore';
 import { configuredNetworkPassphrase } from '../constants/escrowCatalog';
 import { decodeTransactionXdr, type DecodedPaymentDetails } from './transactionDecoder';
 import i18n from '../i18n';
+import { PROFILE } from '../network/profile';
+import { installNetworkCheck } from '../network/backendNetwork';
 
 const tr = (key: string) => i18n.t(key);
 
-const BASE_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+const BASE_URL = PROFILE.apiUrl;
 const http = axios.create({ baseURL: BASE_URL });
+installNetworkCheck(http);
 
 function authHeaders(token: string) {
   return { headers: { Authorization: `Bearer ${token}` } };

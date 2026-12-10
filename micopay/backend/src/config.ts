@@ -546,6 +546,7 @@ export function getCorsOptions() {
       origin: true,
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+      exposedHeaders: ['X-Micopay-Network'],
     };
   }
 
@@ -555,6 +556,9 @@ export function getCorsOptions() {
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
+    // Sin esto el navegador y la WebView esconden el encabezado a la app, y la
+    // app trata la respuesta como de otra red (networkAnnounce.ts).
+    exposedHeaders: ['X-Micopay-Network'],
     maxAge: 86400, // 24 hours
   };
 }

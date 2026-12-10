@@ -12,6 +12,7 @@ import {
   type WalletBackend,
 } from '../lib/signer/externalSigner';
 import { assertWebAuthChallenge } from '../lib/signer/webAuthChallenge';
+import { PROFILE } from '../network/profile';
 
 const values = new Map<string, string>();
 vi.stubGlobal('sessionStorage', {
@@ -153,7 +154,7 @@ describe('reto web', () => {
   const server = Keypair.random();
   const account = Keypair.random().publicKey();
   const challenge = (home = 'app.micopay.com.mx', from = server, client = account) =>
-    WebAuth.buildChallengeTx(from, client, home, 300, Networks.TESTNET, 'api.micopay.app');
+    WebAuth.buildChallengeTx(from, client, home, 300, Networks.TESTNET, PROFILE.sep10WebAuthDomain);
   const check = (xdr: string, key: string | undefined = server.publicKey()) =>
     assertWebAuthChallenge(xdr, account, Networks.TESTNET, key);
 

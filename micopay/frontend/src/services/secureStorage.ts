@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { IS_EXTERNAL_SIGNER } from '../lib/signer/mode';
+import { networkScopedKey } from '../network/profile';
 
 // We keep the original key name (`micopay_users`) so legacy sync readers in
 // the codebase (e.g. TradeDetail.getToken on web) continue to work unchanged.
@@ -207,11 +208,25 @@ async function getStore(key?: string): Promise<KvStore> {
   return nativeStorePromise;
 }
 
+// ── Llaves por red (plan de testnet, fase 3 §6.2) ──
+
+/**
+ * Lo que es de la persona y no de una red: la llave del dispositivo (la misma
+ * direccion G en las dos), la confirmacion del respaldo y la bienvenida.
+ * Todo lo demas (sesion con su JWT, operacion activa, KYC en cache) es de UNA
+ * red: cada backend tiene su `JWT_SECRET` y sus operaciones.
+ */
+const SHARED_KEYS = new Set(['stellar_keypair', 'backup_confirmed', 'micopay_onboarding_seen']);
+
+export function storageKeyFor(key: string): string {
+  return SHARED_KEYS.has(key) ? key : networkScopedKey(key);
+}
+
 // ── Public API ──
 
 export async function readJSON<T>(key: string): Promise<T | null> {
   const store = await getStore(key);
-  const raw = await store.get(key);
+  const raw = await store.get(storageKeyFor(key));
   if (!raw) return null;
   try {
     return JSON.parse(raw) as T;
@@ -222,12 +237,12 @@ export async function readJSON<T>(key: string): Promise<T | null> {
 
 export async function writeJSON(key: string, value: unknown): Promise<void> {
   const store = await getStore(key);
-  await store.set(key, JSON.stringify(value));
+  await store.set(storageKeyFor(key), JSON.stringify(value));
 }
 
 export async function removeKey(key: string): Promise<void> {
   const store = await getStore(key);
-  await store.remove(key);
+  await store.remove(storageKeyFor(key));
 }
 
 const BACKUP_CONFIRMED_KEY = 'backup_confirmed';

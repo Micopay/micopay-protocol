@@ -76,7 +76,13 @@ function unavailable(res: http.ServerResponse): void {
     res.destroy();
     return;
   }
-  res.writeHead(503, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  // Habla en nombre de testnet: la app de testnet lo lee como "no disponible",
+  // no como un servidor de otra red.
+  res.writeHead(503, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-micopay-network': 'TESTNET',
+  });
   res.end(JSON.stringify({ code: 'TESTNET_UNAVAILABLE', message: 'Testnet no está disponible en este momento.' }));
 }
 

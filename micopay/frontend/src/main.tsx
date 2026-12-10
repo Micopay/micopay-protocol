@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client'
 import { App as CapApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import App from './App'
+import { syncNativeNetwork } from './network/switchNetwork'
 import './index.css'
 import './i18n'
 
@@ -41,8 +42,14 @@ if (Capacitor.isNativePlatform()) {
   }).catch(() => {})
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-)
+// Fase 3 de testnet: en el APK la red con la que firma el plugin manda. Si la
+// WebView quedo en otra (datos borrados, o una version vieja), se corrige y se
+// recarga antes de pintar nada.
+void syncNativeNetwork().then((reloading) => {
+  if (reloading) return
+  ReactDOM.createRoot(document.getElementById('root')!).render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>,
+  )
+})
