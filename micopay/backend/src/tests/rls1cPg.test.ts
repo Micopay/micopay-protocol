@@ -144,6 +144,7 @@ async function main(): Promise<void> {
       await c.query(`GRANT SELECT ON trades, trade_messages TO micopay_quarantine_ro`);
       // En prod la migración de la consola corre después de los permisos de 1A.
       await c.query(readFileSync(join(process.cwd(), '..', 'sql', 'migrations', '20261210120000_console_login.up.sql'), 'utf-8'));
+      await c.query(readFileSync(join(process.cwd(), '..', 'sql', 'migrations', '20261211120000_console_personas.up.sql'), 'utf-8'));
 
       // Histórico antes del corte, ya etiquetado (1B).
       seller = (await c.query(`INSERT INTO users (username) VALUES ($1) RETURNING id`, [`agente_${RUN}`])).rows[0].id;
@@ -363,6 +364,11 @@ async function main(): Promise<void> {
       strictEqual((await getTradeDetail(reader, id, network, {}))?.id, id, `y abre el detalle de ${network}`);
     }
     await consola.query(AGENT_MAP_SQL);
+    // Personas (adminConsoleUsers.ts): la ficha, la búsqueda y el teléfono, sin leer la huella.
+    const { getUserDetail, search: searchPeople } = await import('../services/adminUsers.service.js');
+    strictEqual((await getUserDetail(reader, buyer))?.id, buyer, 'la consola abre la ficha');
+    ok((await searchPeople(reader, `cliente_${RUN}`)).users.some((u: any) => u.id === buyer), 'y busca personas');
+    await searchPeople(reader, '5512345678');
     await consola.query(`SELECT id, issuer, subject, name, email, status, created_at, updated_at, disabled_at
                            FROM staff_members WHERE issuer = 'x' AND subject = 'y'`);
     strictEqual(await code(consola.query(`UPDATE trades SET status = 'completed' WHERE id = $1`, [T.test])), '42501', 'sin escribir');

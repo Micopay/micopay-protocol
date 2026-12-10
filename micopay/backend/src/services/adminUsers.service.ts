@@ -8,15 +8,18 @@
  *   `users`: solo las columnas que la consola muestra.
  * - El KYC sale de las mismas funciones que usa la app (`getEffectiveKyc`,
  *   `getProviderReadiness`): la consola no puede decir algo distinto de lo que
- *   la app aplica.
+ *   la app aplica. Todas reciben el lector de la consola (db/consoleDb.ts).
  * - `merchant_configs` se lee con un LEFT JOIN. No se usa el GET de
  *   configuración de comerciante, que crea la fila si falta: abrir una ficha no
  *   puede escribir nada.
  * - Ninguna lista mezcla redes: las operaciones de una persona se piden por red
  *   (`listTrades`), y `attention` se cuenta por red.
- * - No es: el teléfono (A8), el nombre real de Didit (A9) ni el registro de
- *   consultas (A7). Mientras no existan, `phone` y `legalName` van en `null`.
+ * - Teléfono (A8): MicoPay solo guarda su huella, y la consola no la lee. Pregunta
+ *   con dos funciones de la base (migración 20261211120000): si la persona dio
+ *   teléfono y quién tiene la huella de un número buscado. `phone` va en `null`.
+ * - No es: el nombre real de Didit (A9) ni el registro de consultas (A7).
  */
+import { createHash } from 'crypto';
 import { currentDiditEnvironment } from './didit.service.js';
 import { getEffectiveKyc } from './kyc-gate.service.js';
 import { getProviderReadiness } from './providerEnrollment.service.js';
@@ -59,7 +62,8 @@ export interface UserDetail extends UserSummary {
     didit: { level: number | null; status: string | null; verifiedAt: string | null };
     etherfuse: { status: string | null; updatedAt: string | null };
   };
-  tradeCount: number;
+  /** Operaciones por red. */
+  tradeCount: Record<AdminNetwork, number>;
   attention: Record<AdminNetwork, number>;
 }
 
@@ -99,7 +103,6 @@ const CREATED = "COALESCE(u.created_at, 'epoch'::timestamptz)";
 
 const SUMMARY_COLUMNS = `
   u.id, ${USERNAME} AS username, ${ADDRESS} AS stellar_address,
-  (u.phone_hash IS NOT NULL OR u.deleted_phone_hash IS NOT NULL) AS phone_on_file,
   u.deleted_at, u.is_suspended, u.is_banned, u.provider_status,
   u.etherfuse_kyc_status, u.etherfuse_kyc_updated_at, u.created_at,
   to_char(${CREATED} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_cursor`;
@@ -108,7 +111,6 @@ interface SummaryRow {
   id: string;
   username: string | null;
   stellar_address: string | null;
-  phone_on_file: boolean;
   deleted_at: Date | null;
   is_suspended: boolean;
   is_banned: boolean;
@@ -130,7 +132,7 @@ export function kycSummaryText(diditLevel: number, etherfuse: string | null): st
   return parts.length ? parts.join(' · ') : 'Sin verificar';
 }
 
-async function toSummary(db: Reader, r: SummaryRow): Promise<UserSummary> {
+async function toSummary(db: Reader, r: SummaryRow, phoneOnFile: boolean): Promise<UserSummary> {
   const kyc = await getEffectiveKyc(r.id, db);
   return {
     id: r.id,
@@ -140,7 +142,7 @@ async function toSummary(db: Reader, r: SummaryRow): Promise<UserSummary> {
     legalName: null, // A9
     stellarAddress: r.stellar_address ?? '',
     phone: null, // MicoPay solo guarda la huella del teléfono; A8 busca por ella.
-    phoneOnFile: !!r.phone_on_file,
+    phoneOnFile,
     account: { deleted: r.deleted_at !== null, suspended: !!r.is_suspended, banned: !!r.is_banned },
     providerStatus: PROVIDER_STATUS[r.provider_status] ?? 'none',
     kycSummary: kycSummaryText(kyc.level, etherfuseStatus(r.etherfuse_kyc_status)),
@@ -151,9 +153,40 @@ async function toSummary(db: Reader, r: SummaryRow): Promise<UserSummary> {
 // En serie: el lector puede ser un solo cliente (transacción), que no admite
 // consultas en paralelo. Son a lo más 50 filas.
 async function toSummaries(db: Reader, rows: SummaryRow[]): Promise<UserSummary[]> {
+  const onFile = await phoneOnFile(db, rows.map((r) => r.id));
   const out: UserSummary[] = [];
-  for (const r of rows) out.push(await toSummary(db, r));
+  for (const r of rows) out.push(await toSummary(db, r, onFile.has(r.id)));
   return out;
+}
+
+/** Quiénes dieron teléfono, sin leer la huella. */
+async function phoneOnFile(db: Reader, ids: string[]): Promise<Set<string>> {
+  if (!ids.length) return new Set();
+  const rows = await db.getMany<{ id: string; phone_on_file: boolean }>(
+    'SELECT id, phone_on_file FROM console_phone_on_file($1::uuid[])',
+    [ids],
+  );
+  return new Set(rows.filter((r) => r.phone_on_file).map((r) => r.id));
+}
+
+/** Igual que `normalizePhone` de la app (micopay/frontend/src/lib/phoneHash.ts). */
+function normalizePhone(raw: string): string {
+  const digits = raw.replace(/[^\d]/g, '');
+  return raw.startsWith('+') ? `+${digits}` : digits;
+}
+
+/**
+ * Huellas de un número tal como pudo registrarse: tal cual, con `+52`, con `52`
+ * y en 10 dígitos. null si no parece teléfono.
+ */
+export function phoneHashes(q: string): string[] | null {
+  const s = q.trim();
+  if (!/^\+?[\d\s().-]+$/.test(s)) return null;
+  const digits = s.replace(/[^\d]/g, '');
+  if (digits.length < 10 || digits.length > 13) return null;
+  const last10 = digits.slice(-10);
+  const variants = new Set([normalizePhone(s), `+52${last10}`, `52${last10}`, last10]);
+  return [...variants].map((v) => createHash('sha256').update(v, 'utf8').digest('hex'));
 }
 
 function escapeLike(s: string): string {
@@ -161,8 +194,9 @@ function escapeLike(s: string): string {
 }
 
 /**
- * Condición de búsqueda de personas: ID exacto, dirección Stellar exacta o
- * parte del username. El nombre del negocio no existe todavía en `users`.
+ * Condición de búsqueda de personas: ID exacto, dirección Stellar exacta,
+ * teléfono (por su huella) o parte del username. Un número también se busca en
+ * el username. El nombre del negocio no existe todavía en `users`.
  */
 function userQueryClause(q: string, params: any[]): string {
   const s = q.trim();
@@ -175,7 +209,11 @@ function userQueryClause(q: string, params: any[]): string {
     return `upper(${ADDRESS}) = $${params.length}`;
   }
   params.push(`%${escapeLike(s.toLowerCase())}%`);
-  return `lower(${USERNAME}) LIKE $${params.length} ESCAPE '\\'`;
+  const byName = `lower(${USERNAME}) LIKE $${params.length} ESCAPE '\\'`;
+  const hashes = phoneHashes(s);
+  if (!hashes) return byName;
+  params.push(hashes);
+  return `(${byName} OR u.id IN (SELECT id FROM console_users_by_phone($${params.length}::text[])))`;
 }
 
 export async function listUsers(
@@ -237,7 +275,7 @@ export async function getUserDetail(db: Reader, id: string): Promise<UserDetail 
   );
   if (!row) return null;
 
-  const summary = await toSummary(db, row);
+  const summary = await toSummary(db, row, (await phoneOnFile(db, [id])).has(id));
   const kyc = await getEffectiveKyc(id, db);
   const lastSession = await db.getOne<{ status: string }>(
     `SELECT status FROM kyc_didit_sessions
@@ -250,27 +288,28 @@ export async function getUserDetail(db: Reader, id: string): Promise<UserDetail 
   let pendingRequirements: string[] = [];
   // Solo un alta en curso tiene requisitos pendientes; una cuenta borrada no se da de alta.
   if (summary.providerStatus === 'pending' && !summary.account.deleted) {
-    const readiness = await getProviderReadiness(id);
+    const readiness = await getProviderReadiness(id, db);
     pendingRequirements = readiness.items
       .filter((i) => !i.done)
       .map((i) => REQUIREMENT_LABEL[i.key] ?? i.key);
   }
 
-  const count = await db.getOne<{ n: string }>(
-    'SELECT COUNT(*)::text AS n FROM trades WHERE seller_id = $1 OR buyer_id = $1',
-    [id],
-  );
-  const attentionRows = await db.getMany<{ network: string; n: string }>(
-    `SELECT t.network, COUNT(*)::text AS n
+  // Por red, como `attention`: una cifra nunca suma las dos redes.
+  const countRows = await db.getMany<{ network: string; total: string; attention: string }>(
+    `SELECT t.network, COUNT(*)::text AS total,
+            COUNT(*) FILTER (WHERE ${ATTENTION})::text AS attention
        FROM trades t
       WHERE (t.seller_id = $1 OR t.buyer_id = $1)
         AND t.network IN ('public', 'testnet')
-        AND ${ATTENTION}
       GROUP BY t.network`,
     [id],
   );
+  const tradeCount: Record<AdminNetwork, number> = { public: 0, testnet: 0 };
   const attention: Record<AdminNetwork, number> = { public: 0, testnet: 0 };
-  for (const r of attentionRows) attention[r.network as AdminNetwork] = Number(r.n);
+  for (const r of countRows) {
+    tradeCount[r.network as AdminNetwork] = Number(r.total);
+    attention[r.network as AdminNetwork] = Number(r.attention);
+  }
 
   return {
     ...summary,
@@ -292,7 +331,7 @@ export async function getUserDetail(db: Reader, id: string): Promise<UserDetail 
         updatedAt: iso(row.etherfuse_kyc_updated_at),
       },
     },
-    tradeCount: Number(count?.n ?? 0),
+    tradeCount,
     attention,
   };
 }

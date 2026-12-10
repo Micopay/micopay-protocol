@@ -139,9 +139,19 @@ async function main() {
     ok(!wildcard.users.some((u: any) => u.id === client), 'un % no busca todo');
     ok((await get(`/search?q=borrada_${RUN}`)).json().users.some((u: any) => u.id === deleted), 'encuentra cuentas borradas');
 
+    // A8: el teléfono se registró como `+52 55 …` y la app guardó la huella de `+5255…`.
+    const local = `55${String(Date.now()).slice(-8)}`;
+    const phoned = await user('telefono', { phone_hash: createHash('sha256').update(`+52${local}`).digest('hex') });
+    for (const q of [local, `+52${local}`, `${local.slice(0, 2)} ${local.slice(2, 6)} ${local.slice(6)}`]) {
+      deepStrictEqual((await get(`/search?q=${encodeURIComponent(q)}`)).json().users.map((u: any) => u.id), [phoned], `teléfono ${q}`);
+    }
+    strictEqual((await get(`/search?q=${client}`)).json().users[0].phoneOnFile, false);
+    strictEqual((await get(`/users/${phoned}`)).json().phoneOnFile, true, 'dio teléfono');
+    strictEqual((await get(`/users/${phoned}`)).json().phone, null, 'pero el número nunca sale');
+
     strictEqual((await get('/search?q=')).statusCode, 400);
     strictEqual((await get(`/search?q=${'x'.repeat(101)}`)).statusCode, 400);
-    console.log('  ✓ búsqueda por ID, username, dirección Stellar e ID de operación; comodines escapados; 400 sin texto');
+    console.log('  ✓ búsqueda por ID, username, dirección Stellar, teléfono e ID de operación; comodines escapados; 400 sin texto');
 
     // ── Directorio paginado ──────────────────────────────────────────────
     const tag = `pag${RUN}`;
@@ -161,7 +171,7 @@ async function main() {
     const c = (await get(`/users/${client}`)).json();
     deepStrictEqual(Object.keys(c).sort(), DETAIL_KEYS, 'forma exacta de UserDetail');
     deepStrictEqual(c.attention, { public: 1, testnet: 0 }, 'atención contada por red');
-    strictEqual(c.tradeCount, 3);
+    deepStrictEqual(c.tradeCount, { public: 2, testnet: 1 }, 'operaciones contadas por red');
     strictEqual(c.kycSummary, 'Didit nivel 1 · Etherfuse aprobado');
     strictEqual(c.kyc.didit.level, 1);
     strictEqual(c.kyc.didit.status, 'approved');

@@ -6,11 +6,12 @@
  * la autenticación de Access, `no-store` y el manejador de errores. `/me` vive
  * en ese mismo archivo desde A4.
  *
- * Solo lectura. El registro de consultas (`user.viewed`, `search.performed`)
+ * Solo lectura, con el login de la consola (db/consoleDb.ts), que después del
+ * corte 1C ve las dos redes. El registro de consultas (`user.viewed`, `search.performed`)
  * es A7.
  */
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import db from '../db/schema.js';
+import { consoleDb as db } from '../db/consoleDb.js';
 import { decodeCursor, listTrades, type AdminNetwork, type TradeFilter } from '../services/adminTrades.service.js';
 import { getUserDetail, listUsers, search, userExists } from '../services/adminUsers.service.js';
 
