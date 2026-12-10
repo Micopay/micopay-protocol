@@ -4,9 +4,12 @@
  * En el MVP no hay pantalla de equipo: los operadores se manejan con este
  * script. Cada alta o baja deja su evento de actividad (ver staff.service.ts).
  *
- *   npm run staff -- add --issuer https://<equipo>.cloudflareaccess.com \
- *     --subject <sub de Cloudflare Access> --name "Nombre" --email persona@micopay.com.mx \
- *     --by "Quien lo pide"
+ *   npm run staff -- add --name "Nombre" --email persona@micopay.com.mx --by "Quien lo pide"
+ *
+ * Así el operador queda pendiente: su primer acceso a la consola guarda su
+ * `subject` de Cloudflare Access, si el correo del token coincide. El emisor
+ * sale de CF_ACCESS_TEAM_DOMAIN; `--issuer` y `--subject` siguen sirviendo
+ * para dar de alta con una identidad ya conocida.
  *
  *   npm run staff -- disable --email persona@micopay.com.mx --by "Quien lo pide"
  *
@@ -16,7 +19,8 @@
 import { parseArgs } from "node:util";
 
 const USAGE = `Uso:
-  npm run staff -- add --issuer <url> --subject <sub> --name <nombre> --email <correo> --by <quien>
+  npm run staff -- add --name <nombre> --email <correo> --by <quien> [--issuer <url>] [--subject <sub>]
+    (--issuer toma CF_ACCESS_TEAM_DOMAIN si no se da)
   npm run staff -- disable --email <correo> --by <quien>`;
 
 function fail(message: string): never {
@@ -48,14 +52,17 @@ async function main() {
 
   try {
     if (command === "add") {
+      const issuer = values.issuer ?? process.env.CF_ACCESS_TEAM_DOMAIN;
+      if (!issuer?.trim()) fail(`Falta --issuer y no hay CF_ACCESS_TEAM_DOMAIN.\n${USAGE}`);
       const m = await staff.addStaffMember({
-        issuer: values.issuer!,
-        subject: values.subject!,
+        issuer,
+        subject: values.subject,
         name: values.name!,
         email: values.email!,
         requestedBy: values.by!,
       });
       console.log(`✅ Operador dado de alta: ${m.name} <${m.email}> (${m.id})`);
+      if (!m.subject) console.log(`   Pendiente: queda vinculado en su primer acceso a ${m.issuer}.`);
     } else {
       const m = await staff.disableStaffMember({ email: values.email!, requestedBy: values.by! });
       console.log(`✅ Operador dado de baja: ${m.name} <${m.email}> (${m.id})`);

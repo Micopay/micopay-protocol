@@ -7,6 +7,10 @@
  * - Un usuario de la app con su token normal no entra, ni en Authorization
  *   ni metido en la cabecera de Access.
  * - Operador dado de baja → 403 en la siguiente petición, con el mismo token.
+ * - Alta solo con el correo: el primer acceso con ese correo guarda el
+ *   `subject` y deja el evento `staff.linked`, una sola vez. Correo sin alta,
+ *   operador dado de baja, otro emisor o un correo que ya tiene otro `subject`
+ *   → 403, sin vincular nada.
  * - Si la consulta a staff_members falla, o no hay llaves/config → se niega.
  * - Rotación: un `kid` nuevo hace que se vuelvan a pedir las llaves.
  * - Cache-Control: no-store en todas las respuestas, errores incluidos.
@@ -26,7 +30,7 @@ import {
 } from 'node:crypto';
 import Fastify from 'fastify';
 import db, { pool } from '../db/schema.js';
-import { addStaffMember, disableStaffMember } from '../services/staff.service.js';
+import { addStaffMember, disableStaffMember, STAFF_LINKED } from '../services/staff.service.js';
 import { createAccessVerifier, type AccessVerifierOptions } from '../lib/cfAccess.js';
 import { adminConsoleRoutes, ACCESS_HEADER } from '../routes/adminConsole.js';
 
@@ -192,6 +196,75 @@ async function main() {
     await disableStaffMember({ email: baja.email, requestedBy: 'test A4' });
     strictEqual((await call(app, asAccess(token))).status, 403, 'después de la baja, mismo token → 403');
     console.log('  ✓ operador dado de baja → 403 en la siguiente petición, con el mismo token');
+  }
+
+  // ── Vínculo en el primer acceso (alta solo con el correo) ───────────────
+  {
+    const subjectOf = async (id: string) =>
+      (await db.getOne<{ subject: string | null }>('SELECT subject FROM staff_members WHERE id = $1', [id]))?.subject;
+    const linkedEvents = async (id: string) =>
+      Number(
+        (await db.getOne<{ n: string }>(
+          'SELECT COUNT(*)::text AS n FROM staff_activity WHERE staff_id = $1 AND action = $2',
+          [id, STAFF_LINKED],
+        ))?.n,
+      );
+    const pendiente = (tag: string, issuer = TEAM) =>
+      addStaffMember({ issuer, name: `Operador ${tag}`, email: `${tag}.${RUN}@micopay.com.mx`, requestedBy: 'test A4' });
+
+    // Correo correcto: entra, queda vinculado y deja un solo evento.
+    const nuevo = await pendiente('nuevo');
+    const subNuevo = `sub-nuevo-${RUN}`;
+    // Mayúsculas en el token: el correo se compara sin ellas.
+    const tokenNuevo = accessJwt(K1, subNuevo, { email: nuevo.email.toUpperCase() });
+    const r = await call(app, asAccess(tokenNuevo));
+    strictEqual(r.status, 200, 'el primer acceso con el correo dado de alta entra');
+    strictEqual(r.body.id, nuevo.id, 'como ese operador');
+    strictEqual(await subjectOf(nuevo.id), subNuevo, 'y su subject queda guardado');
+    strictEqual((await call(app, asAccess(tokenNuevo))).status, 200, 'la siguiente petición entra por el subject');
+    strictEqual(await linkedEvents(nuevo.id), 1, 'un solo evento de vínculo');
+    console.log('  ✓ alta por correo: el primer acceso vincula el subject y deja un solo evento');
+
+    // Dos peticiones del primer acceso a la vez: las dos entran, un vínculo.
+    const doble = await pendiente('doble');
+    const tokenDoble = accessJwt(K1, `sub-doble-${RUN}`, { email: doble.email });
+    const both = await Promise.all([call(app, asAccess(tokenDoble)), call(app, asAccess(tokenDoble))]);
+    deepStrictEqual(both.map((x) => x.status), [200, 200], 'las dos peticiones simultáneas entran');
+    strictEqual(await linkedEvents(doble.id), 1, 'y se vincula una sola vez');
+    console.log('  ✓ dos peticiones simultáneas del primer acceso: entran las dos, un solo vínculo');
+
+    // Correo sin alta.
+    const nadie = accessJwt(K1, `sub-nadie-${RUN}`, { email: `nadie.${RUN}@micopay.com.mx` });
+    strictEqual((await call(app, asAccess(nadie))).status, 403);
+    const creados = await db.getOne<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM staff_members WHERE subject = $1 OR lower(email) = $2`,
+      [`sub-nadie-${RUN}`, `nadie.${RUN}@micopay.com.mx`],
+    );
+    strictEqual(creados?.n, '0', 'no crea ni vincula nada');
+    console.log('  ✓ correo sin alta → 403, sin crear nada');
+
+    // Operador dado de baja antes de su primer acceso.
+    const baja = await pendiente('baja-pendiente');
+    await disableStaffMember({ email: baja.email, requestedBy: 'test A4' });
+    strictEqual((await call(app, asAccess(accessJwt(K1, `sub-baja-pendiente-${RUN}`, { email: baja.email })))).status, 403);
+    strictEqual(await subjectOf(baja.id), null, 'el dado de baja no se vincula');
+    console.log('  ✓ operador dado de baja antes de entrar → 403, sin vincular');
+
+    // Pendiente de otro emisor (otro equipo de Access) con el mismo correo.
+    const otroEquipo = await pendiente('otro-equipo', 'https://otro-equipo.cloudflareaccess.com');
+    strictEqual((await call(app, asAccess(accessJwt(K1, `sub-otro-equipo-${RUN}`, { email: otroEquipo.email })))).status, 403);
+    strictEqual(await subjectOf(otroEquipo.id), null, 'no se vincula con otro emisor');
+    console.log('  ✓ pendiente de otro emisor → 403, sin vincular');
+
+    // Correo que ya tiene otro subject: no se reasigna.
+    const intruso = accessJwt(K1, `sub-intruso-${RUN}`, { email: activo.email });
+    strictEqual((await call(app, asAccess(intruso))).status, 403);
+    strictEqual(await subjectOf(activo.id), activo.subject, 'el subject del operador no cambia');
+    strictEqual((await call(app, asAccess(accessJwt(K1, activo.subject)))).status, 200, 'y él sigue entrando');
+    strictEqual((await call(app, asAccess(accessJwt(K1, subNuevo, { email: activo.email })))).status, 200,
+      'un subject ya vinculado entra por su subject, sin importar el correo del token');
+    strictEqual(await subjectOf(nuevo.id), subNuevo);
+    console.log('  ✓ correo que ya tiene otro subject → 403, nunca se reasigna');
   }
 
   // ── Fallos de infraestructura: se niega ─────────────────────────────────

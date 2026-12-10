@@ -11,18 +11,22 @@
  *   uno dado de baja, sin rastro de quién lo hizo.
  * - Dar de baja es `status = 'disabled'`, nunca un DELETE. La tabla además
  *   rechaza el DELETE con un trigger.
+ * - El alta puede ser solo con el correo: el operador queda pendiente
+ *   (`subject` NULL) y su primer acceso lo vincula (`linkPendingStaff`).
  * - No es: autenticación. Validar el token de Cloudflare Access contra esta
  *   tabla es A4.
  */
-import { withTransaction } from "../db/schema.js";
+import { withTransaction, type TxClient } from "../db/schema.js";
 import { AppError } from "../utils/errors.js";
+import { recordActivity as recordConsoleActivity } from "./consoleActivity.service.js";
 
 export type StaffStatus = "active" | "disabled";
 
 export interface StaffMember {
   id: string;
   issuer: string;
-  subject: string;
+  /** NULL: dado de alta por correo, pendiente de su primer acceso. */
+  subject: string | null;
   name: string;
   email: string;
   status: StaffStatus;
@@ -33,7 +37,12 @@ export interface StaffMember {
 
 export interface AddStaffInput {
   issuer: string;
-  subject: string;
+  /**
+   * Sin él, el operador queda pendiente: su `subject` se guarda en su primer
+   * acceso a la consola, si el correo del token de Access coincide
+   * (routes/adminConsole.ts).
+   */
+  subject?: string | null;
   name: string;
   email: string;
   /** Quién pidió el cambio. Queda en el evento de actividad. */
@@ -47,6 +56,7 @@ export interface DisableStaffInput {
 
 export const STAFF_ADDED = "staff.added";
 export const STAFF_DISABLED = "staff.disabled";
+export const STAFF_LINKED = "staff.linked";
 
 const COLUMNS =
   "id, issuer, subject, name, email, status, created_at, updated_at, disabled_at";
@@ -89,7 +99,8 @@ function normalizeIssuer(raw: string | undefined): string {
 
 export async function addStaffMember(input: AddStaffInput): Promise<StaffMember> {
   const issuer = normalizeIssuer(input.issuer);
-  const subject = required("subject", input.subject);
+  // Ausente = pendiente de vincular. Presente pero vacío es un error de dedo.
+  const subject = input.subject == null ? null : required("subject", input.subject);
   const name = required("name", input.name);
   const email = normalizeEmail(input.email);
   const requestedBy = required("requestedBy", input.requestedBy);
@@ -162,6 +173,27 @@ export async function disableStaffMember(input: DisableStaffInput): Promise<Staf
     await recordActivity(tx, STAFF_DISABLED, member!, requestedBy);
     return member!;
   });
+}
+
+/**
+ * Primer acceso de un operador dado de alta solo con su correo: guarda el
+ * `subject` del token de Access y deja el evento en la actividad del equipo,
+ * en la misma transacción (`consoleWrite`).
+ *
+ * El correo ya lo validó Cloudflare al emitir el token. La función de la base
+ * solo vincula operadores activos, pendientes y del mismo emisor: un correo
+ * que ya tiene `subject` nunca se reasigna. Devuelve null si no hubo vínculo.
+ */
+export async function linkPendingStaff(
+  tx: TxClient,
+  identity: { issuer: string; subject: string; email: string },
+): Promise<StaffMember | null> {
+  const member = await tx.getOne<StaffMember>(
+    `SELECT ${COLUMNS} FROM console_link_staff($1, $2, $3)`,
+    [identity.issuer, identity.subject, identity.email],
+  );
+  if (member) await recordConsoleActivity(tx, member, { action: STAFF_LINKED });
+  return member;
 }
 
 async function recordActivity(
