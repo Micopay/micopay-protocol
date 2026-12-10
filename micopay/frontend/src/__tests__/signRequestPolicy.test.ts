@@ -11,7 +11,7 @@ const keystore = vi.hoisted(() => ({
   signTransactionXdr: vi.fn(),
 }));
 vi.mock('../lib/keystore', () => keystore);
-const http = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn() }));
+const http = vi.hoisted(() => ({ post: vi.fn(), get: vi.fn(), interceptors: { response: { use: vi.fn() } } }));
 vi.mock('axios', () => ({ default: { create: () => http } }));
 
 import { resolveSignatureRequest } from '../services/signRequestService';

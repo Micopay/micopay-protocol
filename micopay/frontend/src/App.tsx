@@ -93,6 +93,11 @@ import { IS_DEMO_MODE } from "./utils/demoMode";
 import { OPEN_TRADE_STATUSES, pickReusableTrade } from "./utils/reusableTrade";
 import { DEFAULT_ESCROW_ASSET_KEY, getEscrowAssetOption } from "./constants/escrowAssets";
 import { startPush, PUSH_PERMISSION_GRANTED_EVENT } from "./lib/push";
+import { IS_TESTNET, PROFILE } from "./network/profile";
+import { TestnetStripe } from "./components/NetworkSelector";
+import { backendNetworkMismatch } from "./network/backendNetwork";
+import { switchNetwork } from "./network/switchNetwork";
+import { ensureFundedOnTestnet } from "./network/friendbot";
 
 const USERS_STORAGE_KEY = "micopay_user";
 /** WP3: id de la operacion en curso, para retomarla al recargar. */
@@ -534,7 +539,7 @@ function ChatRoute() {
           tradeId={chatTrade?.id ?? ''}
           userId={sessionUser?.id ?? ''}
           token={sessionUser?.token}
-          apiBaseUrl={import.meta.env.VITE_API_URL}
+          apiBaseUrl={PROFILE.apiUrl}
           lockTxHash={lockTxHash}
           counterpartyName={counterpartyName}
           isProvider={isProvider}
@@ -555,7 +560,7 @@ function ChatDepositRoute() {
           tradeId={activeTrade?.id ?? ''}
           userId={sessionUser?.id ?? ''}
           token={sessionUser?.token}
-          apiBaseUrl={import.meta.env.VITE_API_URL}
+          apiBaseUrl={PROFILE.apiUrl}
           lockTxHash={lockTxHash}
           counterpartyName={counterpartyName}
           onBack={() => navigate('/map-deposit')}
@@ -1051,7 +1056,12 @@ const HIDE_WEB_SIDEBAR_ROUTES = new Set(["/login", "/register", "/welcome"]);
 
 function AppFrame({ children }: { children: React.ReactNode }) {
   if (!IS_EXTERNAL_SIGNER) {
-    return <div className="flex flex-col min-h-screen bg-fondo">{children}</div>;
+    return (
+      <div className="flex flex-col min-h-screen bg-fondo">
+        {IS_TESTNET && <TestnetStripe />}
+        {children}
+      </div>
+    );
   }
   return <WebFrame>{children}</WebFrame>;
 }
@@ -1123,6 +1133,16 @@ function PushNotificationsBridge() {
         });
       },
       onOpen: (route) => navigate(route),
+      onOtherNetwork: (network) => {
+        const target = network === 'public' ? 'PUBLIC' : 'TESTNET';
+        const name = i18n.t(target === 'PUBLIC' ? 'networkSwitch.mainnet' : 'networkSwitch.testnet');
+        const ok = window.confirm(
+          `${i18n.t('networkSwitch.otherNetworkPushTitle', { network: name })}
+
+${i18n.t('networkSwitch.otherNetworkPushMessage', { network: name })}`,
+        );
+        if (ok) void switchNetwork(target);
+      },
     })
       .then((stop) => {
         if (cancelled) stop();
@@ -1135,6 +1155,21 @@ function PushNotificationsBridge() {
     };
   }, [token, navigate, permissionTick]);
 
+  return null;
+}
+
+// ── Testnet: fondeo con Friendbot ───────────────────────────────────────────
+// La cuenta G es la misma en las dos redes; en testnet no existe hasta que se
+// fondea. Con sesion de testnet, se fondea una vez si hace falta.
+function TestnetFunding() {
+  const { sessionUser } = useAppCtx();
+  const token = sessionUser?.token ?? null;
+  useEffect(() => {
+    if (!IS_TESTNET || !token) return;
+    getPublicKey()
+      .then((address) => (address ? ensureFundedOnTestnet(address) : false))
+      .catch((err) => console.warn('[friendbot] No se pudo fondear la cuenta de testnet', err));
+  }, [token]);
   return null;
 }
 
@@ -1255,8 +1290,8 @@ function App() {
 
   useEffect(() => {
     const initUsers = async () => {
-      // 1. Validate VITE_API_URL existence
-      const apiUrl = import.meta.env.VITE_API_URL;
+      // 1. El servidor es el de la red activa (network/profile.ts).
+      const apiUrl = PROFILE.apiUrl;
       if (!apiUrl) {
         setStartupError({
           title: "Configuración de API Faltante",
@@ -1278,6 +1313,18 @@ function App() {
           throw new Error(`HTTP Error ${response.status}`);
         }
         const health = await response.json();
+        // Fase 3 de testnet: el servidor dice su red y tiene que ser la elegida.
+        // Un DNS o una URL cruzada mandaria las firmas de una red a la otra.
+        const mismatch = backendNetworkMismatch(health?.network);
+        if (mismatch) {
+          setStartupError({
+            title: i18n.t('networkSwitch.mismatchTitle'),
+            message: i18n.t('networkSwitch.mismatchMessage', { expected: mismatch.expected, actual: mismatch.actual }),
+            details: apiUrl,
+          });
+          setAuthReady(true);
+          return;
+        }
         connected = true;
         setBackendConnected(true);
         setBackendHealth(health);
@@ -1728,6 +1775,7 @@ function App() {
               {/* Se oculta solo cuando hay conexión y no hay nada pendiente. */}
               <OfflineQueueStatus token={sessionUser?.token ?? null} />
               <PushNotificationsBridge />
+              <TestnetFunding />
               {/* WP8: en la PC no hay push; el agente se entera por sonido y por el titulo. */}
               {IS_EXTERNAL_SIGNER && sessionUser && providerStatus === 'active' && (
                 <IncomingTradeAlert token={sessionUser.token} />

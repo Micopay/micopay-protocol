@@ -33,7 +33,7 @@ export class EscrowAssetNotLockableError extends Error {
 
 export function assertNoClientPreparationForLock(assetCode: string | null | undefined): void {
   if (!assetCode) return;
-  // Un activo con escrow desplegado en esta red (VITE_ESCROW_ASSETS).
+  // Un activo con escrow desplegado en la red activa (network-profiles.json).
   // Quien bloquea un activo emitido ya lo tiene, asi que ya tiene su
   // trustline: tampoco hay nada que preparar.
   if (getEscrowAssetOption(`stellar:${assetCode.toUpperCase()}`)?.enabled) return;

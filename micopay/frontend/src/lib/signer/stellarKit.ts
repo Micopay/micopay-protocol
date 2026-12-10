@@ -4,12 +4,12 @@ import { VarialModule } from '@creit.tech/stellar-wallets-kit/modules/varial';
 import type { WalletBackend } from './externalSigner';
 import { waitForModule } from './waitForModule';
 import i18n from '../../i18n';
+import { IS_PUBLIC, networkScopedKey } from '../../network/profile';
 
 const tr = (key: string, options?: Record<string, unknown>) => i18n.t(key, options);
 
 const PROJECT_ID = import.meta.env.VITE_WALLETCONNECT_PROJECT_ID as string | undefined;
 const OFFICIAL_ORIGIN = (import.meta.env.VITE_WALLET_OFFICIAL_ORIGIN as string | undefined) || 'https://app.micopay.com.mx';
-const IS_PUBLIC = ['PUBLIC', 'MAINNET'].includes(String(import.meta.env.VITE_STELLAR_NETWORK || 'TESTNET').toUpperCase());
 
 let walletConnectModule: ModuleInterface | null = null;
 
@@ -33,7 +33,8 @@ async function walletModules(): Promise<ModuleInterface[]> {
       // comparten el mismo Core global y el del modal se queda con la
       // aprobacion de la billetera ("No matching key"), asi que la web nunca
       // se entera de que la APK aprobo.
-      signClientOptions: { customStoragePrefix: 'micopay-kit' },
+      // Y uno por red (§6.3): al cambiar de red no se reusa la sesion de la otra.
+      signClientOptions: { customStoragePrefix: networkScopedKey('micopay-kit') },
     });
     // En la lista del Kit sale como "WalletConnect"; quien usa la APK no sabe
     // que esa es la opcion de MicoPay.

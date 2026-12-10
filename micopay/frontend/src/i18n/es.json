@@ -1763,5 +1763,24 @@
   },
   "connection": {
     "reconnecting": "Reconectando…"
+  },
+  "networkSwitch": {
+    "title": "Red",
+    "mainnet": "Mainnet",
+    "testnet": "Testnet",
+    "description": "Mainnet mueve dinero real. Testnet es para probar: el saldo y las operaciones son de prueba.",
+    "confirmTitle": "¿Cambiar a {{network}}?",
+    "confirmToTestnet": "En testnet nada es dinero real: puedes probar la app sin riesgo.",
+    "confirmToMainnet": "En mainnet las operaciones mueven dinero real.",
+    "confirmSession": "Tu llave es la misma en las dos redes, pero cada red tiene su propia sesión: es posible que tengas que entrar o registrarte otra vez. La app se va a reiniciar.",
+    "confirm": "Cambiar a {{network}}",
+    "cancel": "Cancelar",
+    "switching": "Cambiando…",
+    "error": "No se pudo cambiar de red. Si estás firmando algo, termina y vuelve a intentarlo.",
+    "stripe": "Testnet: red de pruebas, sin dinero real",
+    "mismatchTitle": "El servidor es de otra red",
+    "mismatchMessage": "La app está en {{expected}}, pero el servidor respondió como {{actual}}. No se envió nada.",
+    "otherNetworkPushTitle": "Este aviso es de {{network}}",
+    "otherNetworkPushMessage": "Para verlo, cambia a {{network}}."
   }
 }

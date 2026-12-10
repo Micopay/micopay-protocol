@@ -1,4 +1,5 @@
 import { creatingEscrowFor } from './escrowCatalog';
+import { PROFILE } from '../network/profile';
 
 /**
  * WP-B del plan de selector de activo (docs/PLAN_SELECTOR_ACTIVO_2026-09-14.md).
@@ -7,7 +8,7 @@ import { creatingEscrowFor } from './escrowCatalog';
  * catalogo de la cartera (`constants/assets.ts`): aquel lista lo que la cartera
  * tiene y envia, incluido CETES; este, lo que un escrow puede bloquear.
  *
- * Solo se habilitan los activos con escrow desplegado (`VITE_ESCROW_ASSETS`).
+ * Solo se habilitan los activos con escrow desplegado en la red activa.
  * La misma politica vive en el backend (`ESCROW_CONTRACTS`), que rechaza con
  * 422 cualquier otro activo; `enabled` aqui solo decide que se puede elegir en
  * la pantalla, nunca que se pueda operar.
@@ -40,23 +41,18 @@ export interface EscrowAssetOption {
 }
 
 /**
- * Los activos con escrow desplegado en la red de este build: las claves de
- * `ESCROW_CONTRACTS` en el backend (una instancia del contrato por activo).
- * `VITE_ESCROW_ASSETS=USDC,XLM`; sin ella, solo `VITE_ESCROW_ASSET_CODE`.
- * El default es `VITE_ESCROW_ASSET_CODE` (el primero de la lista si falta).
+ * Los activos con escrow desplegado en la red activa: las claves de
+ * `ESCROW_CONTRACTS` en su backend (una instancia del contrato por activo).
+ * Salen del perfil (`network-profiles.json`); el primero es el de por defecto.
  *
  * Ademas, el activo necesita un contrato que cree operaciones en la lista fija
- * (`escrow-contracts.json`): sin el, la app no lo ofrece aunque el `.env` lo
+ * (`escrow-contracts.json`): sin el, la app no lo ofrece aunque el perfil lo
  * pida, porque despues no lo firmaria.
  */
-const DEPLOYED_ESCROW_ASSETS = (
-  import.meta.env.VITE_ESCROW_ASSETS || import.meta.env.VITE_ESCROW_ASSET_CODE || 'XLM'
-)
-  .split(',')
-  .map((c: string) => c.trim().toUpperCase())
-  .filter((c: string) => c && creatingEscrowFor(c) !== undefined);
-const DEFAULT_CODE = (import.meta.env.VITE_ESCROW_ASSET_CODE || DEPLOYED_ESCROW_ASSETS[0] || '').toUpperCase();
-const DEPLOYED_ESCROW_ASSET = DEPLOYED_ESCROW_ASSETS.includes(DEFAULT_CODE) ? DEFAULT_CODE : DEPLOYED_ESCROW_ASSETS[0];
+const DEPLOYED_ESCROW_ASSETS = PROFILE.escrowAssets
+  .map((c) => c.trim().toUpperCase())
+  .filter((c) => c && creatingEscrowFor(c) !== undefined);
+const DEPLOYED_ESCROW_ASSET = DEPLOYED_ESCROW_ASSETS[0];
 
 function isDeployed(network: EscrowNetwork, code: string): boolean {
   return network === 'stellar' && DEPLOYED_ESCROW_ASSETS.includes(code.toUpperCase());

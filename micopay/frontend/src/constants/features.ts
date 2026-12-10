@@ -1,3 +1,4 @@
+import { IS_PUBLIC } from '../network/profile';
 /**
  * Que funciones estan abiertas en este build. Un solo sitio: Explorar, las
  * rutas, la barra inferior y el regreso del KYC leen de aqui.
@@ -11,15 +12,19 @@
  *   VITE_ENABLE_SPEI_RAMP=true     rampa SPEI de Etherfuse (necesita su KYC)
  *
  * El build de Play (`npm run build:play`, `.env.play`) apaga las dos.
+ *
+ * Ademas, las funciones de mainnet (CETES, SPEI, Blend y retiro a banco) se
+ * ocultan en testnet (plan de testnet §6.4): el backend de testnet no tiene
+ * Etherfuse, y la bandera del build vale para las dos redes.
  */
-export const DEFI_TRADING_ENABLED = import.meta.env.VITE_ENABLE_DEFI_TRADING === 'true';
-export const SPEI_RAMP_ENABLED = import.meta.env.VITE_ENABLE_SPEI_RAMP === 'true';
+export const DEFI_TRADING_ENABLED = IS_PUBLIC && import.meta.env.VITE_ENABLE_DEFI_TRADING === 'true';
+export const SPEI_RAMP_ENABLED = IS_PUBLIC && import.meta.env.VITE_ENABLE_SPEI_RAMP === 'true';
 /**
  * VITE_ENABLE_BANK_WITHDRAW: boton "Retirar a banco" (SPEI via Etherfuse v2).
  * Prendido en el APK de testnet, apagado en Play hasta tener la organizacion
  * de produccion aprobada y la cuenta de Play de organizacion.
  */
-export const BANK_WITHDRAW_ENABLED = import.meta.env.VITE_ENABLE_BANK_WITHDRAW === 'true';
+export const BANK_WITHDRAW_ENABLED = IS_PUBLIC && import.meta.env.VITE_ENABLE_BANK_WITHDRAW === 'true';
 
 /** CETES abre si hay algo que hacer ahi: comprar desde la billetera o por SPEI. */
 export const CETES_AVAILABLE = DEFI_TRADING_ENABLED || SPEI_RAMP_ENABLED;
@@ -27,7 +32,7 @@ export const CETES_AVAILABLE = DEFI_TRADING_ENABLED || SPEI_RAMP_ENABLED;
  * Blend hoy es solo simulacion (pools fijos, hashes `mock_blend_*`). Tiene su
  * propia bandera, separada de CETES: `VITE_ENABLE_BLEND=true`. Apagada en web.
  */
-export const BLEND_AVAILABLE = import.meta.env.VITE_ENABLE_BLEND === 'true';
+export const BLEND_AVAILABLE = IS_PUBLIC && import.meta.env.VITE_ENABLE_BLEND === 'true';
 
 /**
  * VITE_ENABLE_ASSISTANT: asistente con chat y voz (#532). Apagado en todos los

@@ -71,6 +71,9 @@ jobs:
       - name: Tests de testnet junto a mainnet (fase 2) — BLOQUEANTE
         timeout-minutes: 5
         run: npm run test:testnet-fase2
+      - name: Tests de testnet junto a mainnet (fase 3) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:testnet-fase3
       - name: Tests del listener de eventos — BLOQUEANTE
         run: npm run test:event-listener
       - name: Tests de eventos del escrow (B4, PostgreSQL real) — BLOQUEANTE

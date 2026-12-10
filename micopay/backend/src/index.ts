@@ -6,6 +6,7 @@ import { config, validateConfig, getCorsOptions } from './config.js';
 import { pingDb, getOne, rowNetwork } from './db/schema.js';
 import { assertDbForNetwork } from './db/networkLogin.js';
 import { createTestnetProxy } from './testnetProxy.js';
+import { announcedNetwork, registerNetworkAnnounce } from './networkAnnounce.js';
 import http from 'node:http';
 import { pendingMigrations, runMigrations } from './db/migrate.js';
 import { authRoutes } from './routes/auth.js';
@@ -157,6 +158,8 @@ app.register(fastifyHelmet, {
 
 // Register CORS with secure configuration
 app.register(fastifyCors, getCorsOptions());
+// Fase 3 de testnet: cada respuesta dice de que red es este servidor.
+registerNetworkAnnounce(app);
 
 // JWT
 app.register(fastifyJwt, {
@@ -247,6 +250,8 @@ app.get('/health', async (_request, reply) => {
     status: ready ? 'ok' : 'unavailable',
     timestamp: new Date().toISOString(),
     version: config.gitCommit,
+    // La app lo compara con la red elegida antes de arrancar (fase 3 de testnet).
+    network: announcedNetwork(),
     mockStellar: config.mockStellar,
     dbConnected,
     eventListenerHealthy: eventListeners.length > 0 && eventListeners.every((listener) => listener.isHealthy()),

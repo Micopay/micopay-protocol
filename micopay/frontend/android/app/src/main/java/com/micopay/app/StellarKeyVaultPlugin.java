@@ -44,8 +44,23 @@ import javax.crypto.spec.GCMParameterSpec;
 @CapacitorPlugin(name = "StellarKeyVault")
 public class StellarKeyVaultPlugin extends Plugin {
 
-    private static final java.util.List<EscrowSigningPolicy.Entry> ESCROW_CATALOG =
-        EscrowSigningPolicy.parseCatalog(BuildConfig.ESCROW_CATALOG);
+    // Fase 3 de testnet: las dos redes compiladas; firma con la que este guardada.
+    private static final SigningNetwork PUBLIC_NETWORK = SigningNetwork.of(
+        SigningNetwork.PUBLIC,
+        BuildConfig.ESCROW_CATALOG_PUBLIC,
+        BuildConfig.SEP10_SIGNING_KEY_PUBLIC,
+        BuildConfig.SEP10_HOME_DOMAIN_PUBLIC,
+        BuildConfig.SEP10_WEB_AUTH_DOMAIN_PUBLIC
+    );
+    private static final SigningNetwork TESTNET_NETWORK = SigningNetwork.of(
+        SigningNetwork.TESTNET,
+        BuildConfig.ESCROW_CATALOG_TESTNET,
+        BuildConfig.SEP10_SIGNING_KEY_TESTNET,
+        BuildConfig.SEP10_HOME_DOMAIN_TESTNET,
+        BuildConfig.SEP10_WEB_AUTH_DOMAIN_TESTNET
+    );
+    private static final String NETWORK_PREFS = "micopay_network";
+    private static final String PREF_NETWORK = "network";
     private static final String KEYSTORE = "AndroidKeyStore";
     private static final String KEY_ALIAS = "micopay_stellar_seed_aes_v1";
     private static final String PREFS = "micopay_stellar_key_vault";
@@ -58,6 +73,45 @@ public class StellarKeyVaultPlugin extends Plugin {
             | BiometricManager.Authenticators.DEVICE_CREDENTIAL;
 
     private final AtomicBoolean authenticationInProgress = new AtomicBoolean(false);
+
+    /**
+     * La red guardada, o null si todavia no hay (la WebView la fija al primer
+     * arranque). `defaultNetwork` es con la que firmaria mientras tanto.
+     */
+    @PluginMethod
+    public void getNetwork(PluginCall call) {
+        JSObject result = new JSObject();
+        String stored = SigningNetwork.parse(networkPreferences().getString(PREF_NETWORK, null));
+        result.put("network", stored);
+        result.put("defaultNetwork", SigningNetwork.resolve(null, BuildConfig.DEFAULT_NETWORK));
+        call.resolve(result);
+    }
+
+    /**
+     * Cambia la red con la que se firma. La confirmacion la pide la WebView;
+     * aqui solo se niega si hay una firma en curso, para que una autenticacion
+     * pedida en una red no termine firmando en la otra.
+     */
+    @PluginMethod
+    public void setNetwork(PluginCall call) {
+        String network = SigningNetwork.parse(call.getString("network"));
+        if (network == null) {
+            call.reject("Red desconocida.", "INVALID_NETWORK");
+            return;
+        }
+        if (authenticationInProgress.get()) {
+            call.reject("Hay una firma en curso.", "NETWORK_BUSY");
+            return;
+        }
+        // commit, no apply: la WebView recarga justo despues y tiene que leerla.
+        if (!networkPreferences().edit().putString(PREF_NETWORK, network).commit()) {
+            call.reject("No se pudo guardar la red.", "NETWORK_SAVE_FAILED");
+            return;
+        }
+        JSObject result = new JSObject();
+        result.put("network", network);
+        call.resolve(result);
+    }
 
     @PluginMethod
     public void status(PluginCall call) {
@@ -175,19 +229,25 @@ public class StellarKeyVaultPlugin extends Plugin {
             call.reject("Falta la transacción o la red.", "INVALID_TRANSACTION");
             return;
         }
-        if (!expectedNetworkPassphrase().equals(networkPassphrase)) {
-            call.reject("La red no coincide con la red fijada en este APK.", "NETWORK_MISMATCH");
+        SigningNetwork active = activeNetwork();
+        if (!active.passphrase.equals(networkPassphrase)) {
+            call.reject("La red no coincide con la red elegida en la app.", "NETWORK_MISMATCH");
             return;
         }
         authenticate(call, () -> withKeyPair(call, keyPair -> {
+            // La red no pudo cambiar durante la autenticacion (setNetwork se
+            // niega), pero se vuelve a comprobar antes de firmar.
+            if (!activeNetwork().name.equals(active.name)) {
+                throw new IllegalStateException("La red cambió mientras se firmaba");
+            }
             if ("web_auth".equals(reason)) {
                 Transaction challenge = Sep10SigningPolicy.readChallenge(
                     xdr,
                     keyPair.getAccountId(),
                     new Network(networkPassphrase),
-                    BuildConfig.SEP10_SIGNING_KEY,
-                    BuildConfig.SEP10_HOME_DOMAIN,
-                    BuildConfig.SEP10_WEB_AUTH_DOMAIN
+                    active.sep10SigningKey,
+                    active.sep10HomeDomain,
+                    active.sep10WebAuthDomain
                 );
                 challenge.sign(keyPair);
                 JSObject signed = new JSObject();
@@ -209,7 +269,7 @@ public class StellarKeyVaultPlugin extends Plugin {
             if (!keyPair.getAccountId().equals(transaction.getSourceAccount())) {
                 throw new IllegalArgumentException("La cuenta source no coincide con la llave protegida");
             }
-            EscrowSigningPolicy.validate(transaction, keyPair.getAccountId(), reason, ESCROW_CATALOG);
+            EscrowSigningPolicy.validate(transaction, keyPair.getAccountId(), reason, active.catalog);
             transaction.sign(keyPair);
             JSObject result = new JSObject();
             result.put("signedXdr", transaction.toEnvelopeXdr().toXdrBase64());
@@ -437,10 +497,16 @@ public class StellarKeyVaultPlugin extends Plugin {
         return "Confirma para firmar esta operación";
     }
 
-    private String expectedNetworkPassphrase() {
-        return "PUBLIC".equals(BuildConfig.STELLAR_NETWORK)
-            ? Network.PUBLIC.getNetworkPassphrase()
-            : Network.TESTNET.getNetworkPassphrase();
+    private SharedPreferences networkPreferences() {
+        return getContext().getSharedPreferences(NETWORK_PREFS, Context.MODE_PRIVATE);
+    }
+
+    private SigningNetwork activeNetwork() {
+        String name = SigningNetwork.resolve(
+            networkPreferences().getString(PREF_NETWORK, null),
+            BuildConfig.DEFAULT_NETWORK
+        );
+        return SigningNetwork.PUBLIC.equals(name) ? PUBLIC_NETWORK : TESTNET_NETWORK;
     }
 
     private interface ThrowingRunnable {
