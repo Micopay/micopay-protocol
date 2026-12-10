@@ -221,6 +221,8 @@ export const config = {
   databaseUrl: process.env.DATABASE_URL || 'postgresql://localhost:5432/micopay_dev',
   /** Login de solo lectura de la consola (db/consoleDb.ts). Vacío: usa DATABASE_URL. */
   consoleDatabaseUrl: process.env.CONSOLE_DATABASE_URL || '',
+  /** Login de la consola que solo escribe notas, actividad y casos. Vacío: usa DATABASE_URL. */
+  consoleWriterDatabaseUrl: process.env.CONSOLE_WRITER_DATABASE_URL || '',
   /**
    * Fase 2 de testnet (testnetProxy.ts): host público de testnet que este
    * backend de mainnet pasa al contenedor de al lado. Vacío: no pasa nada.
@@ -379,6 +381,8 @@ export const config = {
   // CF_ACCESS_AUD: el "Application Audience (AUD) Tag" de la app en Access.
   cfAccessTeamDomain: (process.env.CF_ACCESS_TEAM_DOMAIN || '').trim().replace(/\/+$/, ''),
   cfAccessAud: (process.env.CF_ACCESS_AUD || '').trim(),
+  // Origen de la consola: las escrituras de /api/admin solo se aceptan desde aquí.
+  consoleOrigin: (process.env.CONSOLE_ORIGIN || 'https://admin.micopay.com.mx').trim().replace(/\/+$/, ''),
 
   // Tiered KYC gate (#314) — audit-only (never blocks) until this is
   // explicitly enabled. The "no Level 0 for cash↔crypto" floor is a verified

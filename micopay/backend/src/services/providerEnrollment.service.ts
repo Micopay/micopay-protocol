@@ -78,8 +78,14 @@ interface ConfigRow {
   terms_confirmed_at: string | Date | null;
 }
 
-async function loadUser(userId: string): Promise<UserRow> {
-  const user = await db.getOne<Omit<UserRow, "effective_kyc_level">>(
+/** `db` o el lector de la consola (db/consoleDb.ts): leer la preparación no escribe nada. */
+export interface ReadinessReader {
+  getOne<T = any>(text: string, params?: any[]): Promise<T | null>;
+  getMany<T = any>(text: string, params?: any[]): Promise<T[]>;
+}
+
+async function loadUser(userId: string, q: ReadinessReader = db): Promise<UserRow> {
+  const user = await q.getOne<Omit<UserRow, "effective_kyc_level">>(
     `SELECT id, provider_status, availability, merchant_available, is_suspended,
             kyc_level, kyc_provider
        FROM users
@@ -87,7 +93,7 @@ async function loadUser(userId: string): Promise<UserRow> {
     [userId],
   );
   if (!user) throw new NotFoundError("USER_NOT_FOUND", "Usuario no encontrado", `User ${userId}`);
-  return { ...user, effective_kyc_level: await getEffectiveKycLevel(userId) };
+  return { ...user, effective_kyc_level: await getEffectiveKycLevel(userId, q) };
 }
 
 /** El estado nulo de una fila vieja se lee como "no inscrito", nunca como activo. */
@@ -146,9 +152,12 @@ function buildItems(user: UserRow, config: ConfigRow | null): ReadinessItem[] {
   ];
 }
 
-export async function getProviderReadiness(userId: string): Promise<ProviderReadiness> {
-  const user = await loadUser(userId);
-  const config = await db.getOne<ConfigRow>(
+export async function getProviderReadiness(
+  userId: string,
+  q: ReadinessReader = db,
+): Promise<ProviderReadiness> {
+  const user = await loadUser(userId, q);
+  const config = await q.getOne<ConfigRow>(
     `SELECT rate_percent, min_trade_mxn, max_trade_mxn, daily_cap_mxn,
             latitude, longitude, area_label, terms_confirmed_at
        FROM merchant_configs WHERE user_id = $1`,

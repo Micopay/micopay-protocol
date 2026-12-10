@@ -55,6 +55,9 @@ jobs:
         run: npm run migrate
       - name: Tests de withTransaction (A1, PostgreSQL real) — BLOQUEANTE
         run: npm run test:with-transaction
+      - name: Tests del esquema de casos (A10, PostgreSQL real) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:support-cases-schema
       - name: Tests de staff_members (A3, PostgreSQL real) — BLOQUEANTE
         # Si una escritura sale de la transacción puede quedarse esperando un
         # candado que tiene la propia transacción: mejor fallar que colgarse.
@@ -66,6 +69,12 @@ jobs:
       - name: Tests de las rutas de datos de la consola — BLOQUEANTE
         timeout-minutes: 5
         run: npm run test:admin-console-data
+      - name: Tests de personas en /api/admin (A5, PostgreSQL real) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:admin-console-users
+      - name: Tests de notas, actividad y casos de la consola (A6, A7, A10, B5, PostgreSQL real) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:admin-console-writes
       # Fase 2 de testnet: el paso por host a testnet (con 503 si cae), el login
       # de la red al arrancar y los informes solo en mainnet.
       - name: Tests de testnet junto a mainnet (fase 2) — BLOQUEANTE

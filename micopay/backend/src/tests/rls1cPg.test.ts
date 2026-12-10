@@ -44,7 +44,8 @@ if (!admin) {
 const RUN = Math.random().toString(36).slice(2, 8);
 const DB = `rls1c_test_${RUN}`;
 const PW = `pw_${RUN}`;
-const ROLES = ['micopay_migrator', 'micopay_public', 'micopay_testnet', 'micopay_quarantine_ro', 'micopay_console'];
+const ROLES = ['micopay_migrator', 'micopay_public', 'micopay_testnet', 'micopay_quarantine_ro', 'micopay_console',
+  'micopay_console_writer'];
 // Tablas de solo inserción (trigger prevent_update_or_delete).
 const APPEND_ONLY = [
   'platform_risk_events', 'compliance_alerts', 'compliance_filings', 'compliance_filings_net',
@@ -144,6 +145,8 @@ async function main(): Promise<void> {
       await c.query(`GRANT SELECT ON trades, trade_messages TO micopay_quarantine_ro`);
       // En prod la migración de la consola corre después de los permisos de 1A.
       await c.query(readFileSync(join(process.cwd(), '..', 'sql', 'migrations', '20261210120000_console_login.up.sql'), 'utf-8'));
+      await c.query(readFileSync(join(process.cwd(), '..', 'sql', 'migrations', '20261211120000_console_personas.up.sql'), 'utf-8'));
+      await c.query(readFileSync(join(process.cwd(), '..', 'sql', 'migrations', '20261211140000_console_writer.up.sql'), 'utf-8'));
 
       // Histórico antes del corte, ya etiquetado (1B).
       seller = (await c.query(`INSERT INTO users (username) VALUES ($1) RETURNING id`, [`agente_${RUN}`])).rows[0].id;
@@ -363,6 +366,11 @@ async function main(): Promise<void> {
       strictEqual((await getTradeDetail(reader, id, network, {}))?.id, id, `y abre el detalle de ${network}`);
     }
     await consola.query(AGENT_MAP_SQL);
+    // Personas (adminConsoleUsers.ts): la ficha, la búsqueda y el teléfono, sin leer la huella.
+    const { getUserDetail, search: searchPeople } = await import('../services/adminUsers.service.js');
+    strictEqual((await getUserDetail(reader, buyer))?.id, buyer, 'la consola abre la ficha');
+    ok((await searchPeople(reader, `cliente_${RUN}`)).users.some((u: any) => u.id === buyer), 'y busca personas');
+    await searchPeople(reader, '5512345678');
     await consola.query(`SELECT id, issuer, subject, name, email, status, created_at, updated_at, disabled_at
                            FROM staff_members WHERE issuer = 'x' AND subject = 'y'`);
     strictEqual(await code(consola.query(`UPDATE trades SET status = 'completed' WHERE id = $1`, [T.test])), '42501', 'sin escribir');
@@ -370,6 +378,34 @@ async function main(): Promise<void> {
                                           VALUES ($1, 'testnet', 'a', 'b', 'consola')`, [T.test])), '42501');
     strictEqual(await code(consola.query('SELECT phone_hash FROM users')), '42501', 'sin columnas sensibles');
     strictEqual(await code(consola.query('SELECT 1 FROM trade_messages')), '42501', 'sin mensajes');
+    // Escrituras de la consola (A6, A7, A10): solo notas, actividad y casos.
+    const writer = pool('micopay_console_writer');
+    const staffId = (await withClient(urlFor('micopay_migrator'), (c) => c.query(
+      `INSERT INTO staff_members (issuer, subject, name, email) VALUES ('https://x.cloudflareaccess.com', $1, 'Soporte', $2)
+       RETURNING id`, [`rls-${RUN}`, `rls-${RUN}@micopay.com.mx`]))).rows[0].id;
+    await writer.query(`INSERT INTO user_admin_notes (user_id, author_staff_id, body) VALUES ($1, $2, 'nota')`, [buyer, staffId]);
+    await writer.query(`INSERT INTO staff_activity (staff_id, action, network) VALUES ($1, 'case.taken', 'testnet')`, [staffId]);
+    await writer.query(
+      `INSERT INTO support_cases (kind, source_id, trade_id, network, status, assignee_staff_id, taken_at)
+       VALUES ('discrepancy', $1::text, $1::uuid, 'testnet', 'in_progress', $2, NOW())`, [T.test, staffId]);
+    strictEqual(await code(writer.query(
+      `INSERT INTO support_cases (kind, source_id, trade_id, network, status, assignee_staff_id, taken_at)
+       VALUES ('claim', $1::text, $1::uuid, 'public', 'in_progress', $2, NOW())`, [T.test, staffId])), '23503',
+      'un caso no puede decir otra red que su operación');
+    strictEqual(await code(writer.query(`UPDATE trades SET status = 'completed' WHERE id = $1`, [T.test])), '42501', 'el escritor no toca operaciones');
+    strictEqual(await code(writer.query('SELECT 1 FROM users')), '42501', 'ni lee personas');
+    strictEqual(await code(writer.query('UPDATE support_cases SET kind = $1', ['claim'])), '42501', 'ni cambia de qué es el caso');
+    strictEqual(await code(writer.query('DELETE FROM user_admin_notes')), '42501');
+    strictEqual((await consola.query('SELECT 1 FROM user_admin_notes WHERE user_id = $1', [buyer])).rowCount, 1, 'la consola lee las notas');
+    strictEqual((await consola.query('SELECT 1 FROM support_cases WHERE trade_id = $1', [T.test])).rowCount, 1, 'y los casos');
+    strictEqual(await code(consola.query(`INSERT INTO user_admin_notes (user_id, author_staff_id, body) VALUES ($1, $2, 'x')`, [buyer, staffId])),
+      '42501', 'la consola de lectura no escribe notas');
+    for (const app of [pub, again]) {
+      for (const t of ['user_admin_notes', 'staff_activity', 'support_cases']) {
+        const r = await app.query(`SELECT 1 FROM ${t}`).catch((e: any) => e);
+        ok(r.code === '42501' || r.rowCount === 0, `la app no ve ${t}`);
+      }
+    }
     strictEqual(await code(pub.query('DELETE FROM users WHERE id = $1', [buyer])), '42501', 'la app no borra personas');
     strictEqual(await code(again.query('DELETE FROM users WHERE id = $1', [buyer])), '42501');
     console.log('   ✓\n');

@@ -14,6 +14,9 @@
  *   → se niega (503), nunca se deja pasar.
  * - `Authorization` (el token de la app) se ignora por completo.
  * - `Cache-Control: no-store` en todas las respuestas, errores incluidos.
+ * - Toda escritura exige el `Origin` exacto de la consola (CONSOLE_ORIGIN): una
+ *   página ajena no puede usar la sesión de Access del operador. El Worker de
+ *   admin.micopay.com.mx reenvía esa cabecera.
  * - Errores con la forma del contrato: `{ "message": "..." }`.
  * - El operador queda en `request.staff` para las rutas de A5 en adelante.
  * - No es: la configuración de Access en Cloudflare (la hace Eric).
@@ -27,6 +30,8 @@ import {
   type AccessVerifier,
 } from '../lib/cfAccess.js';
 import { adminTradesRoutes, adminAgentsRoutes } from './adminConsoleData.js';
+import { adminUsersRoutes } from './adminConsoleUsers.js';
+import { adminCasesRoutes } from './adminConsoleCases.js';
 import type { StaffMember } from '../services/staff.service.js';
 
 declare module 'fastify' {
@@ -97,6 +102,10 @@ export async function adminConsoleRoutes(app: FastifyInstance, opts: AdminConsol
 
   app.addHook('onRequest', async (request) => {
     await authenticate(request);
+    if (request.method !== 'GET' && request.method !== 'HEAD' && request.headers.origin !== config.consoleOrigin) {
+      request.log.warn({ origin: request.headers.origin }, 'admin-console: escritura desde otro origen');
+      throw new ConsoleDenied(403, 'Esta acción solo se puede hacer desde la consola.');
+    }
   });
 
   app.addHook('onSend', async (_request, reply, payload) => {
@@ -141,4 +150,6 @@ export async function adminConsoleRoutes(app: FastifyInstance, opts: AdminConsol
   // y el manejador de errores de este contexto.
   await app.register(adminTradesRoutes);
   await app.register(adminAgentsRoutes);
+  await app.register(adminUsersRoutes);
+  await app.register(adminCasesRoutes);
 }
