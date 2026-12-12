@@ -25,6 +25,7 @@ const mem: Record<string, any[]> = {
   trade_claim_tokens: [],
   escrow_events: [],
   escrow_coverage: [],
+  nirium_receipts: [],
 };
 
 function memNow() {

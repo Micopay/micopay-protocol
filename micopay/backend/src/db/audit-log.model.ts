@@ -1,4 +1,5 @@
 import db, { type TxClient } from './schema.js';
+import { fireTradeEventReceipt } from '../services/niriumReceipt.service.js';
 
 export interface TradeAuditEventInput {
   tradeId: string;
@@ -34,6 +35,10 @@ export async function insertTradeAuditEvent(input: TradeAuditEventInput, q: Pick
   if (!event) {
     throw new Error('Failed to insert trade audit event');
   }
+
+  // Recibo de Nirium de este evento: en segundo plano y en orden por trade; nunca
+  // frena ni rompe la transicion. Sin NIRIUM_RECEIPT_SECRET no hace nada.
+  fireTradeEventReceipt(event);
 
   return event;
 }
