@@ -45,11 +45,21 @@
  * verifica POST /api/audit/log de Nirium).
  */
 
-import { createHash } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { Keypair } from '@stellar/stellar-sdk';
 
 export const STATEMENT_PREFIX = 'nirium-audit-v1:';
 export const RECORD_VERSION = 'micopay-receipt-v1';
+
+/**
+ * 32 bytes al azar en cada registro. Sin esto, el hash de un registro con pocos valores
+ * posibles (un monto, una fecha, una tasa) se puede adivinar probando valores. Con el
+ * nonce, el hash no dice nada hasta que alguien tenga el registro completo. Es el mismo
+ * criterio que `sealRecord()` de nirium 0.24.0.
+ */
+export function newNonce(): string {
+  return randomBytes(32).toString('hex');
+}
 /** Nodo de testnet por defecto: nada va a mainnet sin configurarlo a proposito. */
 export const DEFAULT_NODE_URL = 'https://nirium-agent.fly.dev';
 
@@ -135,7 +145,7 @@ export interface TradeEventRow {
 }
 
 /** Recibo de un evento de `audit_log`, encadenado al anterior del mismo trade. */
-export function buildTradeEventRecord(p: { network: Network; event: TradeEventRow; trade: TradeSnapshotRow; prevSha256: string | null }): ReceiptRecord {
+export function buildTradeEventRecord(p: { network: Network; event: TradeEventRow; trade: TradeSnapshotRow; prevSha256: string | null; nonce?: string }): ReceiptRecord {
   const e = p.event;
   return {
     v: RECORD_VERSION,
@@ -152,6 +162,7 @@ export function buildTradeEventRecord(p: { network: Network; event: TradeEventRo
     },
     trade: tradeSnapshot(p.trade),
     prev: p.prevSha256,
+    nonce: p.nonce ?? newNonce(),
   };
 }
 
@@ -166,7 +177,7 @@ export interface PlatformEventRow {
 }
 
 /** Recibo de un evento de `platform_risk_events` (KYC, antiabuso, admin, disputas), en la cadena global. */
-export function buildPlatformEventRecord(p: { network: Network; event: PlatformEventRow; prevSha256: string | null }): ReceiptRecord {
+export function buildPlatformEventRecord(p: { network: Network; event: PlatformEventRow; prevSha256: string | null; nonce?: string }): ReceiptRecord {
   const e = p.event;
   return {
     v: RECORD_VERSION,
@@ -182,6 +193,7 @@ export function buildPlatformEventRecord(p: { network: Network; event: PlatformE
       details: typeof e.details === 'string' ? JSON.parse(e.details) : e.details ?? {},
     },
     prev: p.prevSha256,
+    nonce: p.nonce ?? newNonce(),
   };
 }
 
@@ -389,21 +401,40 @@ function enqueue(key: string, job: () => Promise<unknown>): Promise<unknown> {
   return next;
 }
 
+/**
+ * `insertTradeAuditEvent` y `logAuditEvent` pueden correr dentro de `withTransaction`: el
+ * evento solo existe para otras conexiones despues del COMMIT. El recibo lee el evento con
+ * su propia conexion, asi que si todavia no lo ve, espera y lo vuelve a buscar. Si la
+ * transaccion hizo ROLLBACK, nunca aparece y no se ancla nada (lo que falte lo cubre el
+ * backfill).
+ */
+export const NOT_FOUND_RETRY_MS = [200, 1000, 3000];
+
+async function withCommitRetry(job: () => Promise<ReceiptOutcome>, delays: number[] = NOT_FOUND_RETRY_MS): Promise<ReceiptOutcome> {
+  let out = await job();
+  for (const ms of delays) {
+    if (!(out.ok === false && out.reason === 'skipped' && 'detail' in out && out.detail === 'event_not_found')) break;
+    await new Promise((r) => setTimeout(r, ms));
+    out = await job();
+  }
+  return out;
+}
+
 /** Lo llama `insertTradeAuditEvent` despues de guardar el evento. Nunca frena ni rompe al que llama. */
-export function fireTradeEventReceipt(ev: { id: string; trade_id: string }, store?: ReceiptStore, env: NodeJS.ProcessEnv = process.env): Promise<unknown> | void {
+export function fireTradeEventReceipt(ev: { id: string; trade_id: string }, store?: ReceiptStore, env: NodeJS.ProcessEnv = process.env, retryMs: number[] = NOT_FOUND_RETRY_MS): Promise<unknown> | void {
   try {
     if (!receiptsEnabled(env) || !ev?.id) return;
-    return enqueue(`trade:${ev.trade_id}`, () => recordTradeEventReceipt(ev.id, store, env));
+    return enqueue(`trade:${ev.trade_id}`, () => withCommitRetry(() => recordTradeEventReceipt(ev.id, store, env), retryMs));
   } catch {
     /* nunca afecta al flujo */
   }
 }
 
 /** Lo llama `logAuditEvent` despues de guardar el evento. Nunca frena ni rompe al que llama. */
-export function firePlatformEventReceipt(ev: { id: string }, store?: ReceiptStore, env: NodeJS.ProcessEnv = process.env): Promise<unknown> | void {
+export function firePlatformEventReceipt(ev: { id: string }, store?: ReceiptStore, env: NodeJS.ProcessEnv = process.env, retryMs: number[] = NOT_FOUND_RETRY_MS): Promise<unknown> | void {
   try {
     if (!receiptsEnabled(env) || !ev?.id) return;
-    return enqueue('platform', () => recordPlatformEventReceipt(ev.id, store, env));
+    return enqueue('platform', () => withCommitRetry(() => recordPlatformEventReceipt(ev.id, store, env), retryMs));
   } catch {
     /* nunca afecta al flujo */
   }

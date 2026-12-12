@@ -21,6 +21,7 @@ import {
   receiptsEnabled,
   anchorReceipt,
   buildTradeEventRecord,
+  buildPlatformEventRecord,
   recordTradeEventReceipt,
   recordPlatformEventReceipt,
   fireTradeEventReceipt,
@@ -39,6 +40,7 @@ import {
 const secret = Keypair.random().secret();
 const enabledEnv = { NIRIUM_RECEIPT_SECRET: secret } as NodeJS.ProcessEnv;
 const TRADE = "00000000-0000-4000-8000-000000000001";
+const N = "0".repeat(63) + "1"; // nonce fijo solo para comparar hashes en pruebas
 
 const trade: TradeSnapshotRow = {
   id: TRADE, status: "locked", amount_mxn: "500.00", platform_fee_mxn: "5.00", provider_fee_mxn: "2.50", payout_mxn: "492.50",
@@ -87,16 +89,52 @@ function testCanonicalHash() {
 }
 
 function testAgreementSnapshotIsInEveryEvent() {
-  const base = buildTradeEventRecord({ network: "testnet", event: ev(2, "pending", "locked"), trade, prevSha256: null });
+  const base = buildTradeEventRecord({ network: "testnet", event: ev(2, "pending", "locked"), trade, prevSha256: null, nonce: N });
   const rec = base as { trade: { agreement: { amount_mxn: string }; rate: { rate_mxn: string; locked_at: string } }; event: { metadata: unknown } };
   strictEqual(rec.trade.agreement.amount_mxn, "500.00");
   strictEqual(rec.trade.rate.rate_mxn, "3.1268270");
   strictEqual(rec.trade.rate.locked_at, "2026-12-01T18:00:00.000Z");
   const h = contentSha256(base);
-  notStrictEqual(contentSha256(buildTradeEventRecord({ network: "testnet", event: ev(2, "pending", "locked"), trade: { ...trade, amount_mxn: "501.00" }, prevSha256: null })), h, "otro monto, otro hash");
-  notStrictEqual(contentSha256(buildTradeEventRecord({ network: "testnet", event: ev(2, "pending", "locked"), trade: { ...trade, rate_mxn: "3.1268271" }, prevSha256: null })), h, "otra tasa, otro hash");
-  notStrictEqual(contentSha256(buildTradeEventRecord({ network: "testnet", event: ev(2, "pending", "locked", { confirmed_by: "rpc" }), trade, prevSha256: null })), h, "otra metadata, otro hash");
+  notStrictEqual(contentSha256(buildTradeEventRecord({ network: "testnet", event: ev(2, "pending", "locked"), trade: { ...trade, amount_mxn: "501.00" }, prevSha256: null, nonce: N })), h, "otro monto, otro hash");
+  notStrictEqual(contentSha256(buildTradeEventRecord({ network: "testnet", event: ev(2, "pending", "locked"), trade: { ...trade, rate_mxn: "3.1268271" }, prevSha256: null, nonce: N })), h, "otra tasa, otro hash");
+  notStrictEqual(contentSha256(buildTradeEventRecord({ network: "testnet", event: ev(2, "pending", "locked", { confirmed_by: "rpc" }), trade, prevSha256: null, nonce: N })), h, "otra metadata, otro hash");
   console.log("  ✓ cada evento lleva la foto del acuerdo en pesos, la tasa y su metadata");
+}
+
+function testNonceMakesHashUnguessable() {
+  const a = buildTradeEventRecord({ network: "testnet", event: ev(2, "pending", "locked"), trade, prevSha256: null }) as { nonce: string };
+  const b = buildTradeEventRecord({ network: "testnet", event: ev(2, "pending", "locked"), trade, prevSha256: null }) as { nonce: string };
+  ok(/^[0-9a-f]{64}$/.test(a.nonce), "nonce de 32 bytes en hex");
+  notStrictEqual(a.nonce, b.nonce, "cada registro lleva su propio nonce");
+  notStrictEqual(contentSha256(a), contentSha256(b), "mismo evento, otro hash");
+  const p = buildPlatformEventRecord({ network: "testnet", event: { id: "p1", action: "kyc_gate.decision", actor_user_id: "u1", entity_type: "user", entity_id: "u1", details: { allowed: true }, created_at: new Date("2026-12-01T18:00:00Z") }, prevSha256: null }) as { nonce: string };
+  ok(/^[0-9a-f]{64}$/.test(p.nonce), "los de plataforma tambien");
+  // Quien solo ve el hash e intenta adivinar el monto en pesos no lo encuentra sin el nonce.
+  const target = contentSha256(a);
+  let found = false;
+  for (let mxn = 1; mxn <= 5000; mxn++) {
+    const guess = buildTradeEventRecord({ network: "testnet", event: ev(2, "pending", "locked"), trade: { ...trade, amount_mxn: `${mxn}.00` }, prevSha256: null, nonce: "0".repeat(64) });
+    if (contentSha256(guess) === target) found = true;
+  }
+  ok(!found, "probar montos no encuentra el registro");
+  console.log("  ✓ cada registro lleva un nonce: el hash no se puede adivinar probando montos");
+}
+
+async function testReceiptWaitsForCommit() {
+  // Evento guardado dentro de una transaccion: las primeras lecturas no lo ven (todavia no hay COMMIT).
+  const m = memStore();
+  const realGet = m.store.getTradeEvent;
+  let reads = 0;
+  m.store.getTradeEvent = async (id) => (++reads < 3 ? null : realGet(id));
+  await fireTradeEventReceipt(m.tradeEvents[0], m.store, enabledEnv, [5, 5, 5]);
+  strictEqual(m.anchors(), 1, "se ancla cuando el evento ya existe");
+  ok(m.tradeEvents[0].nirium_cid, "y se guarda");
+  // ROLLBACK: el evento nunca aparece, no se ancla nada.
+  const r = memStore();
+  r.store.getTradeEvent = async () => null;
+  await fireTradeEventReceipt(r.tradeEvents[0], r.store, enabledEnv, [5, 5, 5]);
+  strictEqual(r.anchors(), 0, "un evento que nunca se confirmo no lleva recibo");
+  console.log("  ✓ dentro de una transaccion espera el COMMIT; si hubo ROLLBACK no ancla nada");
 }
 
 function testSignature() {
@@ -234,6 +272,7 @@ function testAdminView() {
 async function main() {
   testCanonicalHash();
   testAgreementSnapshotIsInEveryEvent();
+  testNonceMakesHashUnguessable();
   testSignature();
   testEnabled();
   await testOnlyTheHashLeaves();
@@ -244,6 +283,7 @@ async function main() {
   await testPlatformEventsChain();
   testTamperingBreaksTheChain();
   await testFireIsBackgroundOrderedAndSafe();
+  await testReceiptWaitsForCommit();
   testEventOrder();
   testAdminView();
   console.log("\nAll nirium-receipt tests passed.\n");

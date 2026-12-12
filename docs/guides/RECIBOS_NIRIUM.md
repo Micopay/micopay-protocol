@@ -25,7 +25,7 @@ plataforma. Si alguien cambia un registro, borra uno de en medio o mete uno desp
 rompe. Va en el orden en que se anclan (el de insercion: la cola por trade es secuencial), no en el
 de `occurred_at`, porque `NOW()` repite la hora dentro de una transaccion.
 
-**Donde se guarda.** En la tabla nueva `nirium_receipts` (migracion `20261202120000_nirium_receipts`):
+**Donde se guarda.** En la tabla nueva `nirium_receipts` (migracion `20261213120000_nirium_receipts`):
 CID, hash y el registro exacto. Es de solo agregar, con el mismo trigger que las bitacoras; las
 bitacoras no se modifican.
 
@@ -34,6 +34,15 @@ bitacoras no se modifican.
 Solo: el sha-256, la llave publica que firmo, la firma ed25519, un tag sin datos de personas
 (`micopay:trade:<trade_id>` o `micopay:platform:<accion>`) y, en trades, el hash de la tx.
 **El registro completo no sale**, y con el ningun dato personal.
+
+**Nadie puede adivinar el registro desde el hash.** Cada registro lleva un `nonce` de 32 bytes al
+azar. Sin el, el hash de un trade de 500 pesos se podria encontrar probando montos; con el, el hash
+no dice nada hasta que alguien tenga el registro completo (que solo guarda MicoPay). Es el mismo
+criterio que `sealRecord()` de nirium 0.24.0.
+
+**Dentro de una transaccion.** `insertTradeAuditEvent` y `logAuditEvent` pueden correr dentro de
+`withTransaction`. El recibo lee el evento con su propia conexion: si todavia no hay COMMIT, lo
+vuelve a buscar (200 ms, 1 s, 3 s). Si hubo ROLLBACK, el evento nunca aparece y no se ancla nada.
 
 No toca el escrow, no firma ni libera fondos y no usa llaves de usuarios. Corre **despues** de
 guardar cada evento, en segundo plano: ningun flujo lo espera ni ve sus errores.
@@ -78,19 +87,19 @@ estado de la cadena:
 En una disputa, el panel muestra el acuerdo en pesos tal como se firmo en cada paso, el boton
 "verificar" y si la cadena esta entera.
 
-## Ejemplos reales (testnet de Nirium, 2 dic 2026, llaves de prueba)
+## Ejemplos reales (testnet de Nirium, 12 dic 2026, llave de prueba, ya con nonce)
 
 **Solo el servicio** (`npm run nirium:receipt-example`): tres eventos encadenados de un trade de 500 pesos.
 
-- creado: `QmbUjfwjczXsYZCeu21m4NDXP1rsRLWurFbe6hnLN18JUw`
-- bloqueado (prev = el anterior): `QmSj3JRLUBYQDn8tqeTumLeSpz82f6rMFeUbZgYy74W4KD`
-- completado: `Qme8auu3tKqnkqjjKqZ55NARYkmwyzew2UnAckGhkwWj2V`
+- creado: `QmbPQyBAXVQcw6oSGxPJDZd6XNkmMmzYcxTa6h11jApoNE`
+- bloqueado (prev = el anterior): `QmcZye7oN34qRXbjQuRE7qJqaoBH9TAAGhFuo51Cs9Pfne`
+- completado: `Qmeksj2Fj6rv3PaCsNFYobtx5GXi18Ugrb5a1Zfsm94vmc`
 
 **El flujo real**, con `insertTradeAuditEvent` y `logAuditEvent` sobre el store en memoria de los
 tests: creacion, lock, entrega de efectivo, revelacion y completado (5 recibos encadenados,
 `chain.ok = true`, 0 faltantes) y una disputa resuelta en la cadena de plataforma.
 
-Verifica cualquiera en https://nirium.xyz/verify?cid=QmbUjfwjczXsYZCeu21m4NDXP1rsRLWurFbe6hnLN18JUw
+Verifica cualquiera en https://nirium.xyz/verify?cid=QmbPQyBAXVQcw6oSGxPJDZd6XNkmMmzYcxTa6h11jApoNE
 
 ## Verificar a mano
 

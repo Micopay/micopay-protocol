@@ -1,4 +1,4 @@
--- Migration 20261202120000 — recibos anclados con Nirium.
+-- Migration 20261213120000 — recibos anclados con Nirium.
 --
 -- Cada evento de `audit_log` (trades) y de `platform_risk_events` (KYC, antiabuso,
 -- admin, disputas) se vuelve un recibo: su registro se firma con una llave de
