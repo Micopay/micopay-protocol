@@ -28,6 +28,9 @@ interface StellarKeyVaultPlugin {
   }): Promise<{ signedXdr: string }>;
   revealSeed(options: { reason: 'reveal_key' }): Promise<{ secretKey: string }>;
   deleteKey(options: { reason: NativeVaultReason }): Promise<void>;
+  /** La red con la que firma el plugin (fase 3): la nativa manda sobre la de la WebView. */
+  getNetwork(): Promise<{ network: string }>;
+  setNetwork(options: { network: 'PUBLIC' | 'TESTNET' }): Promise<{ network: string }>;
 }
 
 export const StellarKeyVault = registerPlugin<StellarKeyVaultPlugin>('StellarKeyVault');

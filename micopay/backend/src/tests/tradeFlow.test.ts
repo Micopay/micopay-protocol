@@ -27,6 +27,7 @@ import Fastify from 'fastify';
 import fastifyJwt from '@fastify/jwt';
 import { strictEqual, ok } from 'assert';
 import db from '../db/schema.js';
+import { approveKycSession } from './kycFixtures.js';
 import { config } from '../config.js';
 import { tradeRoutes } from '../routes/trades.js';
 import { deriveProviderId } from '../services/trade.service.js';
@@ -67,6 +68,8 @@ async function createUser(label: string): Promise<string> {
       false,
     ],
   );
+  // C0: un agente activo necesita KYC vigente para recibir operaciones.
+  if (row?.id) await approveKycSession(row.id, 1);
   if (!row?.id) throw new Error(`Failed to seed user ${label}`);
   return row.id;
 }
@@ -220,6 +223,48 @@ function testDeriveProviderIdRule() {
   console.log('  ✓ deriveProviderId matches chk_trades_flow_provider');
 }
 
+/**
+ * C0: al pasar a Didit live, un agente que solo tiene KYC de sandbox ya no
+ * recibe operaciones nuevas, pero lo que tiene abierto lo sigue atendiendo:
+ * la regla vive en la creacion, no en las transiciones.
+ */
+async function testSandboxKycAgentCannotTakeNewTradesInLive(app: any) {
+  const callerId = await createUser('c0_caller');
+  const providerId = await createUser('c0_provider');
+  const callerToken = app.jwt.sign({ id: callerId, stellar_address: 'GCALLER' });
+  const providerToken = app.jwt.sign({ id: providerId, stellar_address: 'GPROVIDER' });
+
+  const open = await post(app, callerToken, { counterparty_id: providerId, amount_mxn: 500, flow: 'deposit' });
+  strictEqual(open.statusCode, 201, `con KYC de sandbox en un backend sandbox se crea (got ${open.statusCode}: ${open.body})`);
+  const openTradeId = open.json().trade.id;
+
+  const previous = process.env.DIDIT_ENVIRONMENT;
+  process.env.DIDIT_ENVIRONMENT = 'live';
+  try {
+    const blocked = await post(app, callerToken, { counterparty_id: providerId, amount_mxn: 500, flow: 'deposit' });
+    strictEqual(blocked.statusCode, 403, `en live ya no recibe operaciones nuevas (got ${blocked.statusCode}: ${blocked.body})`);
+    strictEqual(blocked.json().code, 'MERCHANT_KYC_REQUIRED');
+
+    const seen = await app.inject({
+      method: 'GET',
+      url: `/trades/${openTradeId}`,
+      headers: { authorization: `Bearer ${providerToken}` },
+    });
+    strictEqual(seen.statusCode, 200, 'la operacion abierta sigue visible para el agente');
+
+    const cancelled = await app.inject({
+      method: 'POST',
+      url: `/trades/${openTradeId}/cancel`,
+      headers: { authorization: `Bearer ${providerToken}` },
+    });
+    strictEqual(cancelled.statusCode, 200, `y puede cerrarla (got ${cancelled.statusCode}: ${cancelled.body})`);
+  } finally {
+    if (previous === undefined) delete process.env.DIDIT_ENVIRONMENT;
+    else process.env.DIDIT_ENVIRONMENT = previous;
+  }
+  console.log('  ✓ C0: KYC de sandbox en live no recibe operaciones nuevas, pero cierra las abiertas');
+}
+
 async function main() {
   console.log('\n  CASH-1 (#372) canonical flow + provider identity:\n');
   const app = await buildTestApp();
@@ -230,6 +275,7 @@ async function main() {
   await testInvalidFlowRejected(app);
   await testForgedProviderIdIgnored(app);
   await testSelfTradeRejected(app);
+  await testSandboxKycAgentCannotTakeNewTradesInLive(app);
   await app.close();
   console.log('\nAll CASH-1 trade flow tests passed.\n');
 }

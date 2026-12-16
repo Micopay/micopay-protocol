@@ -92,6 +92,35 @@ async function testRpcDownDoesNotBlockStartup() {
   console.log("  ✓ si el RPC no responde, se registra y el arranque sigue");
 }
 
+async function testStrictModeRefusesWithoutRpc() {
+  useRpc({ down: true });
+  await expectFailureWith({ strict: true, retryDelaysMs: [1, 1] }, "strict, rpc down", "Refusing to start");
+  // Se cae una vez y vuelve: el reintento basta.
+  let calls = 0;
+  setRpcServerFactoryForTests(async () => ({
+    getNetwork: async () => {
+      if (++calls === 1) throw new Error("socket hang up");
+      return { passphrase: Networks.TESTNET };
+    },
+    getLedgerEntries: async (...keys: any[]) => ({ latestLedger: 1, entries: keys.map((key) => ({ key })) }),
+  }) as any);
+  await assertEscrowContractsOnNetwork(log, { strict: true, retryDelaysMs: [1, 1] });
+  // La red equivocada no se reintenta.
+  useRpc({ passphrase: Networks.PUBLIC, present: [XLM, USDC, LEGACY] });
+  await expectFailureWith({ strict: true, retryDelaysMs: [1, 1] }, "strict, other network", "STELLAR_NETWORK=TESTNET");
+  console.log("  ✓ en modo estricto (testnet) el RPC caído se reintenta y, si sigue caído, no arranca");
+}
+
+async function expectFailureWith(opts: { strict: boolean; retryDelaysMs: number[] }, what: string, includes: string) {
+  try {
+    await assertEscrowContractsOnNetwork(log, opts);
+  } catch (err) {
+    ok(String((err as Error).message).includes(includes), `${what}: unexpected message ${(err as Error).message}`);
+    return;
+  }
+  throw new Error(`${what}: startup should have failed`);
+}
+
 async function main() {
   console.log("\n  WP1a · contratos del escrow en la red configurada:\n");
   testListsEveryContractOnce();
@@ -99,6 +128,7 @@ async function main() {
   await testRpcOnOtherNetwork();
   await testMissingContract();
   await testRpcDownDoesNotBlockStartup();
+  await testStrictModeRefusesWithoutRpc();
   setRpcServerFactoryForTests(null);
   console.log("\nAll escrow network check tests passed.\n");
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getMerchantConfig, updateMerchantConfigWithOfflineSupport, updateMerchantLocation, getCurrentUser, setAvailability, MerchantConfig } from '../services/api';
 import { resolveErrorMessage } from '../constants/errorMap';
@@ -13,6 +13,11 @@ const tr = (key: string, options?: Record<string, unknown>) => i18n.t(key, optio
 interface MerchantSettingsProps {
   token: string | null;
   onBack: () => void;
+  /**
+   * Llegar desde el atajo de la bandeja: baja hasta la ubicación, la abre para
+   * editar y pide el GPS de una vez.
+   */
+  focusLocation?: boolean;
 }
 
 interface LocationState {
@@ -35,6 +40,7 @@ function editableConfig(config: MerchantConfig) {
 export default function MerchantSettings({
   token,
   onBack,
+  focusLocation = false,
 }: MerchantSettingsProps) {
   const { t } = useTranslation();
   const [form, setForm] = useState({
@@ -64,6 +70,12 @@ export default function MerchantSettings({
   const [publishStorefront, setPublishStorefront] = useState(false);
   const [savingLocation, setSavingLocation] = useState(false);
   const geo = useGeolocation(false);
+  // El agente pidió su ubicación actual: cuando llegue, el pin salta ahí.
+  // Con una bandera y no con el cambio de coordenadas, porque pedirla dos
+  // veces en el mismo lugar no cambia lat/lng y el pin arrastrado no volvería.
+  const [awaitingGps, setAwaitingGps] = useState(false);
+  const [gpsDenied, setGpsDenied] = useState(false);
+  const locationRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!token) {
@@ -108,12 +120,23 @@ export default function MerchantSettings({
     load();
   }, [token]);
 
-  // Once GPS coords arrive from the CTA, seed the picker with them.
   useEffect(() => {
+    if (!awaitingGps || geo.loading) return;
     if (geo.lat != null && geo.lng != null) {
       setPickerPosition({ lat: geo.lat, lng: geo.lng });
     }
-  }, [geo.lat, geo.lng]);
+    setAwaitingGps(false);
+  }, [awaitingGps, geo.loading, geo.lat, geo.lng]);
+
+  const fetchCurrentLocation = async () => {
+    setGpsDenied(false);
+    setAwaitingGps(true);
+    const perm = await geo.requestPermission();
+    if (perm === 'denied' || perm === 'permanently_denied') {
+      setAwaitingGps(false);
+      setGpsDenied(true);
+    }
+  };
 
   const startLocationEdit = () => {
     setEditingLocation(true);
@@ -121,6 +144,29 @@ export default function MerchantSettings({
       setPickerPosition({ lat: location.latitude, lng: location.longitude });
     }
   };
+
+  const cancelLocationEdit = () => {
+    setEditingLocation(false);
+    setAwaitingGps(false);
+    setPickerPosition(
+      location.latitude != null && location.longitude != null
+        ? { lat: location.latitude, lng: location.longitude }
+        : null,
+    );
+    setAddressText(location.meeting_point ?? '');
+    setPublishStorefront(location.publish_storefront);
+  };
+
+  // Atajo de la bandeja: una vez cargado, bajar a la ubicación, abrirla y
+  // pedir el GPS.
+  const focusedRef = useRef(false);
+  useEffect(() => {
+    if (!focusLocation || loading || focusedRef.current) return;
+    focusedRef.current = true;
+    locationRef.current?.scrollIntoView?.({ behavior: 'smooth' });
+    startLocationEdit();
+    void fetchCurrentLocation();
+  }, [focusLocation, loading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveLocation = async () => {
     if (!token || !pickerPosition) return;
@@ -134,8 +180,9 @@ export default function MerchantSettings({
           longitude: pickerPosition.lng,
           // RED-3: lo que el proveedor escribe aqui es el PUNTO DE
           // ENCUENTRO, privado por omision. Publicarlo es una decision
-          // aparte y explicita; no se infiere de que este lleno.
-          meeting_point: addressText.trim() ? addressText.trim() : undefined,
+          // aparte y explicita; no se infiere de que este lleno. Vacío lo
+          // borra: el agente lo dejó así en el formulario.
+          meeting_point: addressText.trim(),
           publish_storefront: publishStorefront,
         },
         token,
@@ -285,7 +332,7 @@ export default function MerchantSettings({
             }
           />
 
-          <section className="bg-papel rounded-sm p-5 border border-slate-100 mb-8">
+          <section ref={locationRef} className="bg-papel rounded-sm p-5 border border-slate-100 mb-8 scroll-mt-28">
             <p className="font-bold text-on-surface mb-1">{t('merchantSettings.location.title')}</p>
 
             {!editingLocation && location.latitude != null && location.longitude != null ? (
@@ -309,21 +356,36 @@ export default function MerchantSettings({
             ) : (
               <div className="space-y-3">
                 {!pickerPosition && (
-                  <>
-                    <p className="text-xs text-on-surface-variant">{t('merchantSettings.location.notSet')}</p>
+                  <p className="text-xs text-on-surface-variant">{t('merchantSettings.location.notSet')}</p>
+                )}
+
+                {/* Siempre a la mano: el agente que se movió no tiene que
+                    arrastrar el pin desde donde estaba. */}
+                <button
+                  type="button"
+                  className={`w-full rounded-sm font-semibold py-2.5 disabled:opacity-60 flex items-center justify-center gap-2 ${
+                    pickerPosition ? 'border border-primary text-verde' : 'bg-verde text-papel'
+                  }`}
+                  disabled={geo.loading || awaitingGps}
+                  onClick={() => { void fetchCurrentLocation(); }}
+                >
+                  <span aria-hidden="true" className="material-symbols-outlined text-base">near_me</span>
+                  {geo.loading || awaitingGps ? t('merchantSettings.location.gettingLocation') : t('merchantSettings.location.useCurrent')}
+                </button>
+                {gpsDenied ? (
+                  <div className="rounded-sm border border-amber-200 bg-amber-50 p-3">
+                    <p className="text-xs text-amber-900">{t('merchantSettings.location.permissionDenied')}</p>
                     <button
                       type="button"
-                      className="w-full rounded-sm bg-verde text-papel font-semibold py-2.5 disabled:opacity-60"
-                      disabled={geo.loading}
-                      onClick={() => geo.requestPermission()}
+                      className="mt-2 text-xs font-bold text-verde underline min-h-10"
+                      onClick={() => geo.openSettings()}
                     >
-                      {geo.loading ? t('merchantSettings.location.gettingLocation') : t('merchantSettings.location.useCurrent')}
+                      {t('merchantSettings.location.openSettings')}
                     </button>
-                    {geo.error && (
-                      <p className="text-xs text-error">{t('merchantSettings.location.locationError')}</p>
-                    )}
-                  </>
-                )}
+                  </div>
+                ) : geo.error && !awaitingGps ? (
+                  <p className="text-xs text-error">{t('merchantSettings.location.locationError')}</p>
+                ) : null}
 
                 {pickerPosition && (
                   <div className="space-y-3">
@@ -370,7 +432,7 @@ export default function MerchantSettings({
                         <button
                           type="button"
                           className="flex-1 rounded-sm border border-slate-200 text-on-surface-variant font-semibold py-2.5"
-                          onClick={() => setEditingLocation(false)}
+                          onClick={cancelLocationEdit}
                         >
                           {t('merchantSettings.location.cancel')}
                         </button>

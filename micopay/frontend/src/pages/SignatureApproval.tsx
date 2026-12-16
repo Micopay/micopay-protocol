@@ -116,7 +116,8 @@ export const SignatureApproval: React.FC<SignatureApprovalProps> = ({
         'approve',
         request.xdr,
         request.network_passphrase,
-        token
+        token,
+        decoded?.type === 'payment' ? decoded : undefined,
       );
       setResolvedStatus('approved');
       if (onResolved) onResolved('approved');

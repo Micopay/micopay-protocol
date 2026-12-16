@@ -7,6 +7,7 @@ import { setBackupConfirmed, writeJSON } from '../services/secureStorage';
 import { ApiError } from '../utils/apiError';
 import { hashPhone } from '../lib/phoneHash';
 import SecretKeyBackupModal from '../components/SecretKeyBackupModal';
+import NetworkSelector from '../components/NetworkSelector';
 
 interface RegisterProps {
   onLoginSuccess?: (user: UserData, seller: UserData | null) => void;
@@ -209,6 +210,9 @@ export default function Register({ onLoginSuccess }: RegisterProps) {
           <h1 className="font-extrabold text-2xl text-tinta">Crear cuenta</h1>
           <p className="text-sm text-gris mt-1">Tu identidad Stellar se genera en tu dispositivo</p>
         </div>
+
+        {/* Antes de tener cuenta, como el idioma: se puede entrar directo a testnet. */}
+        <NetworkSelector compact />
 
         {error && (
           <div className="bg-red-50 border border-red-200 rounded-sm px-4 py-3">

@@ -7,6 +7,7 @@
  */
 
 import type { MerchantConfig } from './api';
+import { networkScopedKey } from '../network/profile';
 
 /**
  * Forma exacta del payload de cada tipo de mutación.
@@ -46,7 +47,8 @@ export type QueueItem = QueuedMutation & {
   error?: string;
 };
 
-const DB_NAME = 'micopay_offline';
+// Una cola por red (§6.2): un pendiente de testnet nunca sale con el token de mainnet.
+const DB_NAME = networkScopedKey('micopay_offline');
 const STORE_NAME = 'mutations';
 const DB_VERSION = 1;
 

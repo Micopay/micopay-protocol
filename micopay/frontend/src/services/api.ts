@@ -12,11 +12,15 @@ import type { TradeState } from '../components/TradeStateBadge';
 import { removeKey } from './secureStorage';
 import { PLATFORM_FEE_PERCENT } from '../constants/trade';
 import type { MutationType, MutationPayloadMap } from './offlineQueue';
+import { PROFILE } from '../network/profile';
+import { assertResponseNetwork, installNetworkCheck } from '../network/backendNetwork';
 
 
-const BASE_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+const BASE_URL = PROFILE.apiUrl;
 
 const http = axios.create({ baseURL: BASE_URL });
+// Fase 3 de testnet: ninguna respuesta de un servidor de otra red llega a usarse.
+installNetworkCheck(http);
 
 function authHeaders(token: string) {
   return { headers: { Authorization: `Bearer ${token}` } };
@@ -353,7 +357,7 @@ function webAuthError(e: unknown): unknown {
 
 /** Reto SEP-10 firmado por la billetera. Se revisa antes de pedir la firma. */
 async function signedWebChallenge(account: string): Promise<string> {
-  const passphrase = import.meta.env.VITE_NETWORK_PASSPHRASE || Networks.TESTNET;
+  const passphrase = PROFILE.passphrase;
   const res = await http.get('/auth/sep10', { params: { account } });
   assertWebAuthChallenge(res.data.transaction, account, passphrase);
   return signTransactionXdr(res.data.transaction, passphrase, 'web_auth');
@@ -397,6 +401,8 @@ export async function registerUser(username: string, phoneHash?: string): Promis
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ stellar_address }),
   });
+  // Antes de firmar el reto: que venga del servidor de la red elegida.
+  assertResponseNetwork(challengeRes);
   const challengeData = await challengeRes.json();
   const challenge: string | undefined = challengeData.challenge;
   if (!challenge) throw new Error(`Auth challenge failed (${challengeRes.status}): ${challengeData.error ?? 'no challenge'}`);
@@ -445,6 +451,8 @@ export async function getAuthToken(): Promise<string> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ stellar_address }),
   });
+  // Antes de firmar el reto: que venga del servidor de la red elegida.
+  assertResponseNetwork(challengeRes);
   const challengeData = await challengeRes.json();
   const challenge: string | undefined = challengeData.challenge;
   if (!challenge) throw new Error(`Auth challenge failed (${challengeRes.status}): ${challengeData.error ?? 'no challenge'}`);
@@ -458,6 +466,7 @@ export async function getAuthToken(): Promise<string> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ stellar_address, challenge, signature }),
   });
+  assertResponseNetwork(tokenRes);
   const tokenData = await tokenRes.json();
   const token: string | undefined = tokenData.token;
   if (!token) throw new Error(tokenData.error ?? `Auth failed (${tokenRes.status})`);
@@ -481,7 +490,7 @@ export async function createTrade(
     amountMxn: number,
     callerToken: string,
     flow: TradeFlow = 'deposit',
-    /** WP-B: `asset_code` del escrow. Omitido -> el backend usa XLM. */
+    /** WP-B: `asset_code` del escrow. Omitido -> el backend usa su `ESCROW_ASSET` (o el primero desplegado). */
     assetCode?: string,
 ): Promise<TradeData> {
   try {
@@ -508,6 +517,9 @@ export async function getTrade(
   return res.data.trade;
 }
 
+/** En que paso va el bloqueo, para que la pantalla diga que esta esperando. */
+export type LockPhase = 'signing' | 'confirming';
+
 /**
  * Locks the trade on-chain. The seller's own device key signs the lock()
  * call locally (the contract requires seller.require_auth()) — the backend
@@ -516,6 +528,7 @@ export async function getTrade(
 export async function lockTrade(
     tradeId: string,
     sellerToken: string,
+    onPhase?: (phase: LockPhase) => void,
 ): Promise<{ status?: TradeState; lock_tx_hash: string }> {
   const trade = await getTrade(tradeId, sellerToken);
   const prepareRes = await http.post(
@@ -534,9 +547,13 @@ export async function lockTrade(
   let signedXdr: string | undefined;
   if (!('mock' in prepared)) {
     await validatePreparedEscrowTx(prepared.xdr, prepared.network_passphrase, trade, 'lock');
+    onPhase?.('signing');
     signedXdr = await signTransactionXdr(prepared.xdr, prepared.network_passphrase, 'lock');
   }
 
+  // El servidor responde cuando Stellar confirma: unos segundos (un ledger
+  // cierra cada ~5 s). Sin avisarlo, la pantalla parecia colgada.
+  onPhase?.('confirming');
   const res = await http.post(
       `/trades/${tradeId}/lock`,
       signedXdr ? { signed_xdr: signedXdr } : {},

@@ -161,11 +161,19 @@ async function flow() {
   await api('PUT', '/merchants/me/config', { rate_percent: 1, min_trade_mxn: 100, max_trade_mxn: 50000, daily_cap_mxn: 250000 }, agentToken);
   await api('POST', '/merchants/me/enroll', {}, agentToken);
 
-  // El KYC de Didit no existe en el ensayo: se marca directo en la base, igual
-  // que se activo agente_demo_rgjo en produccion.
+  // El KYC de Didit no existe en el ensayo. Desde C0 el nivel vigente sale de
+  // una sesion aprobada en `kyc_didit_sessions` (no de `users.kyc_level`), asi
+  // que se inserta una en el entorno del backend local. Solo en la base del
+  // ensayo, nunca en la de produccion.
   const db = new pg.Client({ connectionString: DATABASE_URL });
   await db.connect();
   await db.query(`UPDATE users SET kyc_provider = 'didit', kyc_level = 1 WHERE stellar_address = $1`, [agent.publicKey()]);
+  await db.query(
+    `INSERT INTO kyc_didit_sessions (session_id, user_id, requested_level, status, environment, approved_at)
+     SELECT 'ensayo-' || id, id, 1, 'approved', $2, now() FROM users WHERE stellar_address = $1
+     ON CONFLICT (session_id) DO NOTHING`,
+    [agent.publicKey(), process.env.DIDIT_ENVIRONMENT === 'live' ? 'live' : 'sandbox'],
+  );
   await db.end();
   await api('POST', '/merchants/me/activate', {}, agentToken);
   await api('PATCH', '/users/me/availability', { availability: 'online' }, agentToken);

@@ -73,6 +73,7 @@ import {
   getAuthToken,
   getCurrentUser,
   lockTrade,
+  type LockPhase,
   setAvailability,
   registerPushToken,
   notifyPaymentSent,
@@ -92,6 +93,11 @@ import { IS_DEMO_MODE } from "./utils/demoMode";
 import { OPEN_TRADE_STATUSES, pickReusableTrade } from "./utils/reusableTrade";
 import { DEFAULT_ESCROW_ASSET_KEY, getEscrowAssetOption } from "./constants/escrowAssets";
 import { startPush, PUSH_PERMISSION_GRANTED_EVENT } from "./lib/push";
+import { IS_TESTNET, PROFILE } from "./network/profile";
+import { TestnetStripe } from "./components/NetworkSelector";
+import { backendNetworkMismatch } from "./network/backendNetwork";
+import { switchNetwork } from "./network/switchNetwork";
+import { ensureFundedOnTestnet } from "./network/friendbot";
 
 const USERS_STORAGE_KEY = "micopay_user";
 /** WP3: id de la operacion en curso, para retomarla al recargar. */
@@ -160,6 +166,8 @@ export interface AppCtx {
   /** WP-C: activo elegido en la pantalla de monto (clave de ESCROW_ASSET_OPTIONS). */
   activeAssetKey: string;
   tradeLoading: boolean;
+  /** Paso del bloqueo en curso (firma o confirmacion en Stellar). */
+  tradePhase: LockPhase | null;
   tradeError: MappedApiError | null;
   flow: Flow;
   devicePublicKey: string | null;
@@ -254,6 +262,7 @@ function InboxRoute() {
           onBack={() => navigate('/')}
           onOpenTrade={(tradeId) => navigate(`/trade/${tradeId}`)}
           autoScan={Boolean((location.state as { autoScan?: boolean } | null)?.autoScan)}
+          onOpenLocation={() => navigate('/merchant-settings', { state: { focusLocation: true } })}
       />
   );
 }
@@ -424,7 +433,7 @@ function MapRoute() {
 function ConfirmRoute() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { handleOfferSelected, handleDepositOfferSelected, tradeLoading, tradeError, clearTradeError, activeAssetKey, allowNewTrade } =
+  const { handleOfferSelected, handleDepositOfferSelected, tradeLoading, tradePhase, tradeError, clearTradeError, activeAssetKey, allowNewTrade } =
     useAppCtx();
   const state = location.state as {
     merchantName: string;
@@ -467,6 +476,7 @@ function ConfirmRoute() {
       nearbyCount={state.nearbyCount}
       assetKey={activeAssetKey}
       loading={tradeLoading}
+      loadingPhase={tradePhase}
       errorMessage={tradeError?.message ?? null}
       errorAction={tradeError?.action}
       errorCode={tradeError?.error}
@@ -529,7 +539,7 @@ function ChatRoute() {
           tradeId={chatTrade?.id ?? ''}
           userId={sessionUser?.id ?? ''}
           token={sessionUser?.token}
-          apiBaseUrl={import.meta.env.VITE_API_URL}
+          apiBaseUrl={PROFILE.apiUrl}
           lockTxHash={lockTxHash}
           counterpartyName={counterpartyName}
           isProvider={isProvider}
@@ -550,7 +560,7 @@ function ChatDepositRoute() {
           tradeId={activeTrade?.id ?? ''}
           userId={sessionUser?.id ?? ''}
           token={sessionUser?.token}
-          apiBaseUrl={import.meta.env.VITE_API_URL}
+          apiBaseUrl={PROFILE.apiUrl}
           lockTxHash={lockTxHash}
           counterpartyName={counterpartyName}
           onBack={() => navigate('/map-deposit')}
@@ -897,11 +907,13 @@ function ProfileRoute() {
 
 function MerchantSettingsRoute() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { sessionUser } = useAppCtx();
   return (
     <MerchantSettings
       token={sessionUser?.token ?? null}
       onBack={() => navigate('/')}
+      focusLocation={Boolean((location.state as { focusLocation?: boolean } | null)?.focusLocation)}
     />
   );
 }
@@ -1044,7 +1056,12 @@ const HIDE_WEB_SIDEBAR_ROUTES = new Set(["/login", "/register", "/welcome"]);
 
 function AppFrame({ children }: { children: React.ReactNode }) {
   if (!IS_EXTERNAL_SIGNER) {
-    return <div className="flex flex-col min-h-screen bg-fondo">{children}</div>;
+    return (
+      <div className="flex flex-col min-h-screen bg-fondo">
+        {IS_TESTNET && <TestnetStripe />}
+        {children}
+      </div>
+    );
   }
   return <WebFrame>{children}</WebFrame>;
 }
@@ -1116,6 +1133,16 @@ function PushNotificationsBridge() {
         });
       },
       onOpen: (route) => navigate(route),
+      onOtherNetwork: (network) => {
+        const target = network === 'public' ? 'PUBLIC' : 'TESTNET';
+        const name = i18n.t(target === 'PUBLIC' ? 'networkSwitch.mainnet' : 'networkSwitch.testnet');
+        const ok = window.confirm(
+          `${i18n.t('networkSwitch.otherNetworkPushTitle', { network: name })}
+
+${i18n.t('networkSwitch.otherNetworkPushMessage', { network: name })}`,
+        );
+        if (ok) void switchNetwork(target);
+      },
     })
       .then((stop) => {
         if (cancelled) stop();
@@ -1128,6 +1155,21 @@ function PushNotificationsBridge() {
     };
   }, [token, navigate, permissionTick]);
 
+  return null;
+}
+
+// ── Testnet: fondeo con Friendbot ───────────────────────────────────────────
+// La cuenta G es la misma en las dos redes; en testnet no existe hasta que se
+// fondea. Con sesion de testnet, se fondea una vez si hace falta.
+function TestnetFunding() {
+  const { sessionUser } = useAppCtx();
+  const token = sessionUser?.token ?? null;
+  useEffect(() => {
+    if (!IS_TESTNET || !token) return;
+    getPublicKey()
+      .then((address) => (address ? ensureFundedOnTestnet(address) : false))
+      .catch((err) => console.warn('[friendbot] No se pudo fondear la cuenta de testnet', err));
+  }, [token]);
   return null;
 }
 
@@ -1212,6 +1254,7 @@ function App() {
   const [activeAmount, setActiveAmount] = useState(500);
   const [activeAssetKey, setActiveAssetKey] = useState(DEFAULT_ESCROW_ASSET_KEY);
   const [tradeLoading, setTradeLoading] = useState(false);
+  const [tradePhase, setTradePhase] = useState<LockPhase | null>(null);
   const [tradeError, setTradeError] = useState<MappedApiError | null>(null);
   const [pendingSellerId, setPendingSellerId] = useState<string | null>(null);
   // CASH-1 (#372): the retried value is the product flow, not the escrow role.
@@ -1247,8 +1290,8 @@ function App() {
 
   useEffect(() => {
     const initUsers = async () => {
-      // 1. Validate VITE_API_URL existence
-      const apiUrl = import.meta.env.VITE_API_URL;
+      // 1. El servidor es el de la red activa (network/profile.ts).
+      const apiUrl = PROFILE.apiUrl;
       if (!apiUrl) {
         setStartupError({
           title: "Configuración de API Faltante",
@@ -1270,6 +1313,18 @@ function App() {
           throw new Error(`HTTP Error ${response.status}`);
         }
         const health = await response.json();
+        // Fase 3 de testnet: el servidor dice su red y tiene que ser la elegida.
+        // Un DNS o una URL cruzada mandaria las firmas de una red a la otra.
+        const mismatch = backendNetworkMismatch(health?.network);
+        if (mismatch) {
+          setStartupError({
+            title: i18n.t('networkSwitch.mismatchTitle'),
+            message: i18n.t('networkSwitch.mismatchMessage', { expected: mismatch.expected, actual: mismatch.actual }),
+            details: apiUrl,
+          });
+          setAuthReady(true);
+          return;
+        }
         connected = true;
         setBackendConnected(true);
         setBackendHealth(health);
@@ -1438,7 +1493,12 @@ function App() {
   }, [sessionUser?.token, activeTrade]);
 
   /** WP3: la operacion que ya existe para este agente y flujo, si la hay. */
-  const findReusableTrade = async (counterpartyId: string, tradeFlow: TradeFlow, token: string) => {
+  const findReusableTrade = async (
+    counterpartyId: string,
+    tradeFlow: TradeFlow,
+    token: string,
+    assetCode: string | undefined,
+  ) => {
     const pendingRetry = lockRetryRef.current;
     const retry = pendingRetry && pendingRetry.counterpartyId === counterpartyId && pendingRetry.flow === tradeFlow
       ? await getTrade(pendingRetry.tradeId, token).catch(() => null)
@@ -1446,7 +1506,8 @@ function App() {
     if (!retry || retry.status !== 'pending') lockRetryRef.current = null;
     const active = await getActiveTrades(token).catch(() => [] as TradeData[]);
     return pickReusableTrade({
-      retry, active, counterpartyId, flow: tradeFlow, amountMxn: activeAmount, acceptedOfferId: resumeOfferRef.current,
+      retry, active, counterpartyId, flow: tradeFlow, amountMxn: activeAmount, assetCode,
+      acceptedOfferId: resumeOfferRef.current,
     });
   };
 
@@ -1457,28 +1518,29 @@ function App() {
     setTradeLoading(true);
     setTradeError(null);
     try {
+      // WP-C: el codigo del activo elegido. Si la clave no existe en el
+      // catalogo no se envia nada y el servidor aplica su activo por defecto
+      // (ESCROW_ASSET); por eso tampoco se retoma ninguna operacion. Una opcion
+      // deshabilitada no se puede elegir en el selector.
+      const assetCode = getEscrowAssetOption(activeAssetKey)?.code;
       const forceNew = forceNewTradeRef.current;
       forceNewTradeRef.current = false;
       const { trade: reusable, conflict, offer } = forceNew
         ? { trade: null, conflict: null, offer: null }
-        : await findReusableTrade(counterpartyId, tradeFlow, sessionUser.token);
+        : await findReusableTrade(counterpartyId, tradeFlow, sessionUser.token, assetCode);
       if (offer) {
         // Se ofrece, no se decide por la persona: el segundo intento la acepta.
         resumeOfferRef.current = offer.id;
-        const message = i18n.t('activeTrade.resume', { amount: offer.amount_mxn });
+        const message = i18n.t('activeTrade.resume', { amount: offer.amount_mxn, asset: offer.asset_code ?? 'XLM' });
         setTradeError({ ...mapApiError(new Error(message)), message, action: 'retry', error: 'ACTIVE_TRADE_OFFER' });
         return false;
       }
       resumeOfferRef.current = null;
       if (conflict) {
-        const message = i18n.t('activeTrade.open', { amount: conflict.amount_mxn });
+        const message = i18n.t('activeTrade.open', { amount: conflict.amount_mxn, asset: conflict.asset_code ?? 'XLM' });
         setTradeError({ ...mapApiError(new Error(message)), message, error: 'ACTIVE_TRADE_OFFER' });
         return false;
       }
-      // WP-C: el codigo del activo elegido. Si la clave no existe en el
-      // catalogo no se envia nada y el servidor aplica su default (XLM); una
-      // opcion deshabilitada no se puede elegir en el selector.
-      const assetCode = getEscrowAssetOption(activeAssetKey)?.code;
       const trade = reusable ?? await createTrade(counterpartyId, activeAmount, sessionUser.token, tradeFlow, assetCode);
       setActiveTrade(trade);
 
@@ -1495,7 +1557,7 @@ function App() {
       // dinero el que se bloquea. En deposito bloquea el agente, no ella.
       if (tradeFlow === 'cashout' && trade.status === 'pending') {
         try {
-          const locked = await lockTrade(trade.id, sessionUser.token);
+          const locked = await lockTrade(trade.id, sessionUser.token, setTradePhase);
           lockRetryRef.current = null;
           setActiveTrade((prev) => (prev ? { ...prev, ...locked } : prev));
           if (locked.lock_tx_hash) setLockTxHash(locked.lock_tx_hash);
@@ -1528,6 +1590,7 @@ function App() {
       return false;
     } finally {
       setTradeLoading(false);
+      setTradePhase(null);
     }
   };
 
@@ -1639,6 +1702,7 @@ function App() {
     activeAmount,
     activeAssetKey,
     tradeLoading,
+    tradePhase,
     tradeError,
     flow,
     devicePublicKey,
@@ -1711,6 +1775,7 @@ function App() {
               {/* Se oculta solo cuando hay conexión y no hay nada pendiente. */}
               <OfflineQueueStatus token={sessionUser?.token ?? null} />
               <PushNotificationsBridge />
+              <TestnetFunding />
               {/* WP8: en la PC no hay push; el agente se entera por sonido y por el titulo. */}
               {IS_EXTERNAL_SIGNER && sessionUser && providerStatus === 'active' && (
                 <IncomingTradeAlert token={sessionUser.token} />

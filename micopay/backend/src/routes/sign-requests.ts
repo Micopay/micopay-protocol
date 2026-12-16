@@ -23,6 +23,21 @@ export interface SignRequestRow {
   resolved_at: string | Date | null;
 }
 
+/** La forma que muestra la app (`SignatureRequest` del frontend). */
+function toWalletView(row: SignRequestRow & { device_name: string }) {
+  const status =
+    row.status === 'signed' ? 'approved' : row.status === 'cancelled' ? 'rejected' : row.status;
+  return {
+    id: row.id,
+    app_name: row.device_name,
+    instruction: row.instruction,
+    xdr: row.txxdr,
+    status,
+    created_at: row.created_at,
+    expires_at: row.expires_at,
+  };
+}
+
 export async function signRequestsRoutes(app: FastifyInstance) {
   /**
    * POST /sign-requests (Device-authenticated)
@@ -96,6 +111,93 @@ export async function signRequestsRoutes(app: FastifyInstance) {
       );
 
       return { id, qr, deeplink, pushed };
+    }
+  );
+
+  /**
+   * GET /sign-requests/pending (Wallet-authenticated)
+   * Las solicitudes vigentes dirigidas a esta cuenta (por direccion, usuario o
+   * id, igual que al crearlas), con la forma que muestra la app. Antes la app
+   * la pedia y el servidor la tomaba como `/:id`: respondia 400.
+   */
+  app.get(
+    '/sign-requests/pending',
+    { preHandler: [authMiddleware] },
+    async (request) => {
+      const user = await db.getOne<{ id: string; username: string | null; stellar_address: string | null }>(
+        'SELECT id, username, stellar_address FROM users WHERE id = $1',
+        [request.user.id]
+      );
+      if (!user) return [];
+
+      const rows = await db.getMany<SignRequestRow & { device_name: string }>(
+        `SELECT r.*, d.name AS device_name
+           FROM sign_requests r
+           JOIN device_keys d ON d.id = r.device_id
+          WHERE r.status = 'pending'
+            AND r.expires_at > NOW()
+            AND r.identifier IN ($1, $2, $3)
+          ORDER BY r.created_at DESC
+          LIMIT 20`,
+        [user.id, user.username ?? user.id, user.stellar_address ?? user.id]
+      );
+      return rows.map(toWalletView);
+    }
+  );
+
+  /**
+   * GET /sign-requests/:id/details (Wallet-authenticated)
+   * Lo que la app necesita para mostrar y firmar: la transaccion y quien la
+   * pide. `/:id` es del dispositivo (forma de Xaman) y no acepta la sesion de
+   * la app. Una solicitud con destinatario solo la ve ese destinatario; una
+   * sin el (QR o enlace) la ve quien tenga el id.
+   */
+  app.get(
+    '/sign-requests/:id/details',
+    {
+      preHandler: [authMiddleware],
+      schema: {
+        params: {
+          type: 'object',
+          required: ['id'],
+          properties: {
+            id: { type: 'string', format: 'uuid' },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+
+      const reqRow = await db.getOne<SignRequestRow & { device_name: string }>(
+        `SELECT r.*, d.name AS device_name
+           FROM sign_requests r
+           JOIN device_keys d ON d.id = r.device_id
+          WHERE r.id = $1`,
+        [id]
+      );
+
+      let visible = !!reqRow && reqRow.identifier === null;
+      if (reqRow && !visible) {
+        const user = await db.getOne<{ id: string; username: string | null; stellar_address: string | null }>(
+          'SELECT id, username, stellar_address FROM users WHERE id = $1',
+          [request.user.id]
+        );
+        visible = !!user && [user.id, user.username, user.stellar_address].includes(reqRow.identifier);
+      }
+      if (!reqRow || !visible) {
+        return reply.status(404).send({
+          code: 'SIGN_REQUEST_NOT_FOUND',
+          message: 'La solicitud de firma no existe',
+        });
+      }
+
+      if (reqRow.status === 'pending' && new Date() > new Date(reqRow.expires_at)) {
+        reqRow.status = 'expired';
+        await db.execute("UPDATE sign_requests SET status = 'expired' WHERE id = $1", [id]);
+      }
+
+      return toWalletView(reqRow);
     }
   );
 

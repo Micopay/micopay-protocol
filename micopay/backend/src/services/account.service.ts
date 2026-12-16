@@ -1,4 +1,4 @@
-import db, { pool } from "../db/schema.js";
+import db from "../db/schema.js";
 import { logAuditEvent } from "./audit.service.js";
 import { ConflictError, NotFoundError } from "../utils/errors.js";
 
@@ -54,16 +54,11 @@ export async function deleteAccount(userId: string, confirmUsername: string) {
   // este esquema, la petición reventaba con un 500 DESPUÉS de haber
   // anonimizado la fila de users y borrado la wallet. El usuario veía "no se
   // pudo eliminar la cuenta" con la cuenta ya medio destruida.
-  const client = pool ? await pool.connect() : null;
-  const exec = client
-    ? (text: string, params: unknown[]) => client.query(text, params)
-    : (text: string, params: unknown[]) => db.execute(text, params as any[]);
-
-  try {
-    if (client) await exec("BEGIN", []);
-
+  // Desde A1 la transacción la abre `withTransaction`: si cualquier paso falla,
+  // no queda nada a medias.
+  await db.withTransaction(async (tx) => {
     // 1. Anonymize primary user table and clear active flags
-    await exec(
+    await tx.execute(
       `UPDATE users
        SET deleted_at = NOW(),
            deleted_username = $2,
@@ -78,21 +73,21 @@ export async function deleteAccount(userId: string, confirmUsername: string) {
     );
 
     // 2. wallets — Delete the user's wallet record for complete PII deletion
-    await exec("DELETE FROM wallets WHERE user_id = $1", [userId]);
+    await tx.execute("DELETE FROM wallets WHERE user_id = $1", [userId]);
 
     // 3. user_devices — Delete the user's push tokens
-    await exec("DELETE FROM user_devices WHERE user_id = $1", [userId]);
+    await tx.execute("DELETE FROM user_devices WHERE user_id = $1", [userId]);
 
     // 4. trade_messages — Delete messages sent by this user to clear sender PII.
     //    (Apuntaba a `chat_messages`, que no existe: la tabla de mensajes de
     //    este esquema es `trade_messages`.)
-    await exec("DELETE FROM trade_messages WHERE sender_id = $1", [userId]);
+    await tx.execute("DELETE FROM trade_messages WHERE sender_id = $1", [userId]);
 
     // 5. trade_disputes — Anonymize disputes opened by this user. (Apuntaba a
     //    `dispute_events.reported_by` y a una columna `evidence_urls`; ninguna
     //    de las dos existe. La tabla real es `trade_disputes` y la columna que
     //    identifica a quien abrió la disputa es `opener_id`.)
-    await exec(
+    await tx.execute(
       `UPDATE trade_disputes
        SET reason = 'Anonymized due to account deletion'
        WHERE opener_id = $1`,
@@ -100,7 +95,7 @@ export async function deleteAccount(userId: string, confirmUsername: string) {
     );
 
     // 6. secret_access_log — Anonymize IP address and User Agent
-    await exec(
+    await tx.execute(
       `UPDATE secret_access_log
        SET ip_address = '0.0.0.0',
            user_agent = 'Anonymized'
@@ -110,14 +105,7 @@ export async function deleteAccount(userId: string, confirmUsername: string) {
 
     // (El paso que anonimizaba `account_funding_log` se eliminó: esa tabla no
     // existe en el esquema ni hay migración que la cree.)
-
-    if (client) await exec("COMMIT", []);
-  } catch (err) {
-    if (client) await client.query("ROLLBACK").catch(() => {});
-    throw err;
-  } finally {
-    client?.release();
-  }
+  });
 
   await logAuditEvent({
     action: "account.deleted",

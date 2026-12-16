@@ -2,7 +2,7 @@ import admin from 'firebase-admin';
 import { readFileSync } from 'fs';
 import { existsSync } from 'fs';
 import { config } from '../config.js';
-import db from '../db/schema.js';
+import db, { rowNetwork } from '../db/schema.js';
 import pino from 'pino';
 
 const logger = pino({ name: 'push.service' });
@@ -96,6 +96,10 @@ export function setMessagingForTests(fake: Pick<admin.messaging.Messaging, 'send
  *
  * `data` lleva lo que la app necesita para abrir la pantalla correcta al tocar
  * el aviso (`type` y el id). FCM solo acepta strings en `data`.
+ *
+ * Fase 2 de testnet (plan §6.5): una sola app con selector de red, así que el
+ * mismo token recibe avisos de los dos backends. Los de testnet se distinguen
+ * en el título, y `data.network` le dice a la app de qué red es el aviso.
  */
 async function sendToUser(
   userId: string,
@@ -129,10 +133,11 @@ async function sendToUser(
     return false;
   }
 
+  const network = rowNetwork();
   try {
     await messaging.send({
-      notification,
-      data,
+      notification: network === 'testnet' ? { ...notification, title: `[Testnet] ${notification.title}` } : notification,
+      data: { ...data, network },
       android: {
         priority: 'high',
         notification: {
@@ -149,13 +154,16 @@ async function sendToUser(
   } catch (err: any) {
     // El token ya no sirve (app desinstalada, datos borrados): se limpia para
     // no seguir intentando. La app manda uno nuevo la proxima vez que abra.
+    // Solo si sigue siendo el que fallo: mientras este envio iba y venia, la
+    // app (o el otro backend) pudo guardar uno nuevo, y ese no se borra
+    // (revision de Codex §10.11).
     if (
       err.code === 'messaging/registration-token-not-registered' ||
       err.code === 'messaging/invalid-registration-token'
     ) {
       logger.warn({ user_id: userId, error_code: err.code }, 'FCM token expired, clearing for user');
       try {
-        await db.execute('UPDATE users SET push_token = NULL WHERE id = $1', [userId]);
+        await db.execute('UPDATE users SET push_token = NULL WHERE id = $1 AND push_token = $2', [userId, token]);
       } catch (updateErr) {
         logger.error({ err: updateErr }, 'Failed to clear expired push token');
       }

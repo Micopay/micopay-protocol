@@ -15,13 +15,12 @@
    Colores: los tres del sitio, promovidos a token en F0a
    (--color-aviso / -borde / -texto). Contraste medido: 5.06:1, pasa AA.
 
-   Se oculta sola en mainnet: si algún día VITE_STELLAR_NETWORK deja de ser
-   TESTNET, la franja desaparece sin tener que acordarse de quitarla. */
+   Se oculta sola en mainnet: sale de la red activa (network/profile.ts). */
 
 import { useTranslation } from 'react-i18next';
+import { IS_PUBLIC } from '../network/profile';
 
-const ES_PRUEBA =
-  (import.meta.env.VITE_STELLAR_NETWORK ?? 'TESTNET').toUpperCase() !== 'PUBLIC';
+const ES_PRUEBA = !IS_PUBLIC;
 
 export default function BetaBanner({ className = '' }: { className?: string }) {
   const { t } = useTranslation();

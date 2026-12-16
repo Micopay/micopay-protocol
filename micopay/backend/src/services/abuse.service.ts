@@ -4,6 +4,8 @@ import db from "../db/schema.js";
 import { config } from "../config.js";
 import { insertTradeAuditEvent } from "../db/audit-log.model.js";
 import { logAuditEvent } from "./audit.service.js";
+import { getEffectiveKycLevel } from "./kyc-gate.service.js";
+import { REQUIRED_PROVIDER_KYC_LEVEL } from "./providerEnrollment.service.js";
 import {
   NotFoundError,
   ForbiddenError,
@@ -294,6 +296,20 @@ async function assertProviderAvailable(providerId: string): Promise<void> {
       "MERCHANT_NOT_ENROLLED",
       "Esta persona no es agente de Red MicoPay.",
       `Provider ${providerId} provider_status=${provider?.provider_status ?? "not_enrolled"}`,
+    );
+  }
+
+  // C0: un agente activo tambien necesita su KYC vigente en el entorno de
+  // Didit de este backend. Sin esto, un nivel vencido, o uno de sandbox que se
+  // le escapara a la pausa del cambio a live, seguiria recibiendo operaciones.
+  // No toca lo que ya esta abierto: liberar, reembolsar y reclamar no pasan
+  // por aqui.
+  const kycLevel = await getEffectiveKycLevel(providerId);
+  if (kycLevel < REQUIRED_PROVIDER_KYC_LEVEL) {
+    throw new RiskBlockedError(
+      "MERCHANT_KYC_REQUIRED",
+      "Este agente no puede recibir operaciones en este momento.",
+      `Provider ${providerId} effective kyc level ${kycLevel} < ${REQUIRED_PROVIDER_KYC_LEVEL}`,
     );
   }
 

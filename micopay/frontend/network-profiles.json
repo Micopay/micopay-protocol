@@ -1,0 +1,29 @@
+{
+  "_comment": "Los dos perfiles de red que trae la app (plan de testnet, fase 3). Lo leen Vite (src/network/profile.ts) y Gradle (android/app/build.gradle). No se descargan del servidor: un backend comprometido no puede cambiar a que contratos, llaves ni dominios firma la app. Los contratos de escrow viven aparte, en escrow-contracts.json. Cambiar este archivo exige un PR. Llaves SEP-10 verificadas contra el reto de cada backend el 2026-12-09.",
+  "PUBLIC": {
+    "apiUrl": "https://api.micopay.app",
+    "horizonUrl": "https://horizon.stellar.org",
+    "sorobanRpcUrl": "https://mainnet.sorobanrpc.com",
+    "passphrase": "Public Global Stellar Network ; September 2015",
+    "sep10SigningKey": "GDI4RVFVG3O2UVGJDVXIZG3Q2KW5E64LILFMMYENWA25BXLVBK5634RN",
+    "sep10HomeDomain": "app.micopay.com.mx",
+    "sep10WebAuthDomain": "api.micopay.app",
+    "usdcIssuer": "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
+    "cetesIssuer": null,
+    "escrowAssets": ["USDC", "XLM"],
+    "friendbotUrl": null
+  },
+  "TESTNET": {
+    "apiUrl": "https://api-testnet.micopay.app",
+    "horizonUrl": "https://horizon-testnet.stellar.org",
+    "sorobanRpcUrl": "https://soroban-testnet.stellar.org",
+    "passphrase": "Test SDF Network ; September 2015",
+    "sep10SigningKey": "GDMFICTIX6KTZS3Q6XG32WK4FKD564KD6TH4OV57RZRZVIY2SVLIZA3F",
+    "sep10HomeDomain": "app.micopay.com.mx",
+    "sep10WebAuthDomain": "api-testnet.micopay.app",
+    "usdcIssuer": "GADK7SUS7NHIGERQBKF7R67A5DNIEFWG4YKNHLTQM5JN4KP2QISMJSHG",
+    "cetesIssuer": "GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC",
+    "escrowAssets": ["USDC", "XLM"],
+    "friendbotUrl": "https://friendbot.stellar.org"
+  }
+}

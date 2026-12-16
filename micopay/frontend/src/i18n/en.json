@@ -140,6 +140,7 @@
     "successTitle": "Payment sent!",
     "successSubtitle": "You sent {{amount}} {{asset}}",
     "errorTitle": "Transfer failed",
+    "pendingTitle": "Payment processing",
     "viewExplorer": "View on explorer",
     "done": "Done",
     "retry": "Retry",
@@ -336,6 +337,11 @@
   "inbox": {
     "title": "Inbox",
     "scan": "Scan",
+    "locationTitle": "My location",
+    "locationMissing": "Without a location you don't appear on the map.",
+    "locationSet": "This is how clients find you on the map.",
+    "locationUpdate": "Update",
+    "locationSetNow": "Set location",
     "noTrades": "No transactions",
     "locked": "Assets in escrow · ${{amount}} MXN",
     "pending": "Awaiting escrow lock",
@@ -363,7 +369,7 @@
     "tradeId": "Trade ID",
     "verifiedOnchain": "🔒 <strong>Verified on-chain.</strong> The information was validated by the server. It does not show raw QR data.",
     "resumedTrade": "You had already confirmed delivery for this trade. You can continue where you left off without handing over cash again.",
-    "releasing": "Releasing…",
+    "releasing": "Releasing on Stellar…",
     "releaseFunds": "I handed over the cash · release funds",
     "fundsReleased": "Funds released. The on-chain receipt is above.",
     "qrVerificationError": "Error verifying QR",
@@ -532,6 +538,9 @@
     "available": "available",
     "exceedsWarning": "Total effective cost ({{pct}}%) exceeds the recommended {{maxPct}}%. Review before confirming, or go back to the map to pick another offer.",
     "creating": "Creating trade…",
+    "waitingSignature": "Waiting for your signature…",
+    "confirmingOnChain": "Confirming on Stellar…",
+    "confirmingHint": "It usually takes a few seconds. Don’t close this screen.",
     "confirmBtn": "Confirm",
     "chooseAnotherAgent": "Choose another agent",
     "cancel": "Cancel",
@@ -803,7 +812,7 @@
       "title": "My location",
       "notSet": "You haven't set your location yet. Customers can't find you on the map.",
       "useCurrent": "Use my current location",
-      "dragHint": "Drag the pin to adjust",
+      "dragHint": "Your phone gives an approximate location. Drag the pin to the exact spot where you serve clients.",
       "addressLabel": "Address (optional)",
       "addressPlaceholder": "E.g. Av. Insurgentes Sur 123, Col. Roma",
       "save": "Save location",
@@ -814,7 +823,9 @@
       "saveError": "Couldn't save the location. Please try again.",
       "gettingLocation": "Getting your location…",
       "locationError": "Couldn't get your location. Check your GPS permissions.",
-      "noLocationWarning": "Without a location set you won't appear on the map. Go to Settings to set it."
+      "noLocationWarning": "Without a location set you won't appear on the map. Go to Settings to set it.",
+      "permissionDenied": "MicoPay has no location permission. Turn it on in your phone settings and try again.",
+      "openSettings": "Open settings"
     },
     "resume": "Resume",
     "pause": "Pause"
@@ -852,7 +863,11 @@
     "errors": {
       "fetchFailed": "Error loading signature request.",
       "approveFailed": "Could not approve the request.",
-      "rejectFailed": "Could not reject the request."
+      "rejectFailed": "Could not reject the request.",
+      "wrongNetwork": "The request is for another network.",
+      "notPayment": "Only simple payments can be approved.",
+      "otherAccount": "The request is not for your account.",
+      "changed": "The transaction does not match what was shown."
     }
   },
   "a11y": {
@@ -1083,7 +1098,7 @@
       "unknown": "Unknown status"
     },
     "expiresIn": "Expires in",
-    "locking": "Locking…",
+    "locking": "Locking on Stellar…",
     "confirming": "Confirming…",
     "cancelling": "Cancelling…",
     "releasing": "Releasing…",
@@ -1286,8 +1301,8 @@
     "s2": "No real money moves: balances are simulated and the tokens have no value."
   },
   "activeTrade": {
-    "resume": "You already have an active ${{amount}} MXN trade with this agent. Confirm again to resume it, or create a new one.",
-    "open": "You already have an active ${{amount}} MXN trade with this agent. You can open it from your activity, or create a new one."
+    "resume": "You already have an active ${{amount}} MXN {{asset}} trade with this agent. Confirm again to resume it, or create a new one.",
+    "open": "You already have an active ${{amount}} MXN {{asset}} trade with this agent. You can open it from your activity, or create a new one."
   },
   "bankWithdraw": {
     "loadError": "We couldn't load your status",
@@ -1549,7 +1564,9 @@
     "noTrust": "The recipient doesn't accept {{code}} yet (their trustline is missing).",
     "noDest": "The destination account doesn't exist or isn't activated on the network.",
     "underfunded": "Insufficient balance for this transfer (remember the network reserve).",
-    "submitFailed": "The payment couldn't be sent. Check your connection and try again."
+    "submitFailed": "The payment couldn't be sent. Check your connection and try again.",
+    "pending": "Your payment is still processing: Stellar hasn’t confirmed it yet. Check your history in a moment before sending it again.",
+    "trustlinePending": "Stellar hasn’t confirmed the {{code}} activation yet. Check again in a moment before retrying."
   },
   "escrowLockErrors": {
     "notLockable": "This operation uses an asset the app can't lock yet."
@@ -1690,6 +1707,9 @@
     "fieldPlatformFee": "platform fee",
     "argsChanged": "the participants, amounts or deadline were changed"
   },
+  "escrowPolicy": {
+    "denied": "MicoPay will not sign this operation: it does not match an authorized escrow."
+  },
   "walletRequestErrors": {
     "rejected": "Request rejected: {{detail}}",
     "domain": "unauthorized domain",
@@ -1743,5 +1763,24 @@
   },
   "connection": {
     "reconnecting": "Reconnecting…"
+  },
+  "networkSwitch": {
+    "title": "Network",
+    "mainnet": "Mainnet",
+    "testnet": "Testnet",
+    "description": "Mainnet moves real money. Testnet is for trying things out: balances and trades are not real.",
+    "confirmTitle": "Switch to {{network}}?",
+    "confirmToTestnet": "Nothing on testnet is real money: you can try the app without risk.",
+    "confirmToMainnet": "On mainnet, trades move real money.",
+    "confirmSession": "Your key is the same on both networks, but each network has its own session: you may need to log in or sign up again. The app will restart.",
+    "confirm": "Switch to {{network}}",
+    "cancel": "Cancel",
+    "switching": "Switching…",
+    "error": "Could not switch networks. If you are signing something, finish it and try again.",
+    "stripe": "Testnet: test network, no real money",
+    "mismatchTitle": "The server belongs to another network",
+    "mismatchMessage": "The app is on {{expected}}, but the server answered as {{actual}}. Nothing was sent.",
+    "otherNetworkPushTitle": "This notification is from {{network}}",
+    "otherNetworkPushMessage": "To see it, switch to {{network}}."
   }
 }

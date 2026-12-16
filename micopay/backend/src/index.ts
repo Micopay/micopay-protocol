@@ -3,8 +3,12 @@ import fastifyJwt from '@fastify/jwt';
 import fastifyCors from '@fastify/cors';
 import fastifyHelmet from '@fastify/helmet';
 import { config, validateConfig, getCorsOptions } from './config.js';
-import { pingDb } from './db/schema.js';
-import { runMigrations } from './db/migrate.js';
+import { pingDb, getOne, rowNetwork } from './db/schema.js';
+import { assertDbForNetwork } from './db/networkLogin.js';
+import { createTestnetProxy } from './testnetProxy.js';
+import { announcedNetwork, registerNetworkAnnounce } from './networkAnnounce.js';
+import http from 'node:http';
+import { pendingMigrations, runMigrations } from './db/migrate.js';
 import { authRoutes } from './routes/auth.js';
 import { userRoutes } from './routes/users.js';
 import { tradeRoutes } from './routes/trades.js';
@@ -12,6 +16,7 @@ import { stellarRoutes } from './routes/stellar.js';
 import { defiRoutes } from './routes/defi.js';
 import { merchantRoutes } from './routes/merchants.js';
 import { adminRoutes } from './routes/admin.js';
+import { adminConsoleRoutes } from './routes/adminConsole.js';
 import { tradeSafetyRoutes } from './routes/trade-safety.js';
 import { rateRoutes } from './routes/rate.js';
 import { kycRoutes } from './routes/kyc.js';
@@ -28,7 +33,7 @@ import fastifyStatic from '@fastify/static';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { registerRequestId, toSupportCode } from './middleware/requestId.middleware.js';
-import { createProductionListener } from './services/event-listener.service.js';
+import { createProductionListener, contractsNotListened } from './services/event-listener.service.js';
 import type { EscrowEventListener } from './services/event-listener.service.js';
 import { sweepPendingRefunds } from './services/trade.service.js';
 import { resolveSubmittedLocks } from './services/lockAttempt.service.js';
@@ -53,8 +58,27 @@ const LOG_REDACT_PATHS = [
   'secret',
 ];
 
+// Fase 2 de testnet: el host de testnet se atiende antes de Fastify y se pasa
+// al contenedor de al lado (ver testnetProxy.ts). Sin TESTNET_PROXY_HOST el
+// servidor es el de siempre.
+const handleTestnet = config.testnetProxyHost
+  ? createTestnetProxy({ host: config.testnetProxyHost, upstream: config.testnetProxyUpstream, selfPort: config.port })
+  : null;
+
 const app = Fastify({
   trustProxy: 1,
+  ...(handleTestnet && {
+    serverFactory: (handler: http.RequestListener, opts: any) => {
+      const server = http.createServer((req, res) => {
+        if (!handleTestnet(req, res)) handler(req, res);
+      });
+      // Lo mismo que hace Fastify con el servidor que crea él.
+      server.keepAliveTimeout = opts.keepAliveTimeout;
+      server.requestTimeout = opts.requestTimeout;
+      server.setTimeout(opts.connectionTimeout);
+      return server;
+    },
+  }),
   logger: process.env.NODE_ENV === 'development' ? {
     level: 'info',
     redact: LOG_REDACT_PATHS,
@@ -134,6 +158,8 @@ app.register(fastifyHelmet, {
 
 // Register CORS with secure configuration
 app.register(fastifyCors, getCorsOptions());
+// Fase 3 de testnet: cada respuesta dice de que red es este servidor.
+registerNetworkAnnounce(app);
 
 // JWT
 app.register(fastifyJwt, {
@@ -224,6 +250,8 @@ app.get('/health', async (_request, reply) => {
     status: ready ? 'ok' : 'unavailable',
     timestamp: new Date().toISOString(),
     version: config.gitCommit,
+    // La app lo compara con la red elegida antes de arrancar (fase 3 de testnet).
+    network: announcedNetwork(),
     mockStellar: config.mockStellar,
     dbConnected,
     eventListenerHealthy: eventListeners.length > 0 && eventListeners.every((listener) => listener.isHealthy()),
@@ -268,10 +296,18 @@ app.register(stellarRoutes, { prefix: '' });
 app.register(defiRoutes, { prefix: '' });
 app.register(merchantRoutes, { prefix: '' });
 app.register(tradeSafetyRoutes, { prefix: '' });
-app.register(adminRoutes, { prefix: '' });
+// Fase 2 de testnet: la administración y la consola operan sobre la base de
+// mainnet, y Etherfuse (retiro a banco y ramp) usa una sola cuenta para las dos
+// redes. Solo existen en mainnet, hasta que cada uno tenga su versión de testnet.
+const mainnetOnly = rowNetwork() === 'public';
+if (mainnetOnly) {
+  app.register(adminRoutes, { prefix: '' });
+  // Consola de administración (A4): Cloudflare Access + staff_members, aparte de /admin.
+  app.register(adminConsoleRoutes, { prefix: '/api/admin' });
+}
 app.register(rateRoutes, { prefix: '' });
 app.register(kycRoutes, { prefix: '' });
-app.register(rampRoutes, { prefix: '' });
+if (mainnetOnly) app.register(rampRoutes, { prefix: '' });
 app.register(signRequestsRoutes, { prefix: '' });
 app.register(paymentRoutes, { prefix: '' });
 // El ErrorBoundary del frontend postea aquí; la ruta existía sin registrar, así
@@ -279,8 +315,10 @@ app.register(paymentRoutes, { prefix: '' });
 // (docs/AUDIT_MOBILE_MAINNET.md §6, "Ruta backend definida pero no registrada").
 app.register(clientErrorRoutes, { prefix: '' });
 app.register(jwksRoutes, { prefix: '' });
-app.register(bankWithdrawRoutes, { prefix: '' });
-app.register(bankWithdrawWebhookRoutes, { prefix: '' });
+if (mainnetOnly) {
+  app.register(bankWithdrawRoutes, { prefix: '' });
+  app.register(bankWithdrawWebhookRoutes, { prefix: '' });
+}
 
 // --- Start server ---
 
@@ -563,6 +601,21 @@ async function startEventListener(): Promise<void> {
     return;
   }
 
+  // B4: un contrato con `decline` o con constancia de efectivo sin listener
+  // dejaria esos eventos sin ver.
+  for (const [name, configured] of [
+    ['ESCROW_DECLINE_CONTRACT_IDS', config.escrowDeclineContractIds],
+    ['ESCROW_PAID_REPORT_CONTRACT_IDS', config.escrowPaidReportContractIds],
+  ] as const) {
+    const unheard = contractsNotListened(contractIds, configured);
+    if (unheard.length > 0) {
+      app.log.error(
+        { variable: name, contract_ids: unheard, listened: contractIds, category: 'event-listener' },
+        `[event-listener] ${name} has contracts without a listener`,
+      );
+    }
+  }
+
   try {
     eventListeners = contractIds.map((contractId) => createProductionListener(
       contractId,
@@ -620,6 +673,10 @@ function startRefundSweep(): void {
     app.log.info({ category: 'refund-sweep' }, '[refund-sweep] Skipped (mock Stellar mode)');
     return;
   }
+  if (!config.refundSweepEnabled) {
+    app.log.info({ category: 'refund-sweep' }, '[refund-sweep] Off (REFUND_SWEEP_ENABLED=false)');
+    return;
+  }
 
   refundSweepInterval = setInterval(async () => {
     // WP2: primero los locks enviados sin confirmar. Uno que entro despues de
@@ -657,11 +714,33 @@ async function start() {
 
     // Ensure the schema exists before seeding/serving. Idempotent; only runs
     // against a real PostgreSQL connection (the in-memory store needs no migrations).
-    if (await pingDb()) {
-      try {
-        await runMigrations();
-      } catch (err) {
-        app.log.error({ err, category: 'db' }, '[db] Boot migrations failed');
+    // En producción no se sirve sin base: sin ella no se pueden comprobar ni
+    // el login ni el esquema de abajo.
+    const dbUp = await pingDb();
+    if (!dbUp && config.isProduction) {
+      throw new Error('Database not reachable at startup; refusing to serve without checking login and schema.');
+    }
+    if (dbUp) {
+      // §2.2.6: con la base de la otra red, este backend leería sus datos.
+      await assertDbForNetwork(
+        () => getOne<{ user: string; database: string }>('SELECT current_user AS "user", current_database() AS database'),
+        rowNetwork(),
+        config.nodeEnv,
+      );
+      if (config.migrateOnBoot) {
+        try {
+          await runMigrations();
+        } catch (err) {
+          app.log.error({ err, category: 'db' }, '[db] Boot migrations failed');
+        }
+      } else {
+        // Plan de testnet 1A: el esquema lo pone la tarea de migración. Sin
+        // todas las migraciones de esta imagen no se sirve.
+        const pending = await pendingMigrations();
+        if (pending.length > 0) {
+          throw new Error(`Schema is behind this image (${pending.length} pending, first: ${pending[0]}). Run the migration task first.`);
+        }
+        app.log.info({ category: 'db' }, '[db] Schema version OK (migrations run by the migration task)');
       }
     }
 
@@ -678,7 +757,7 @@ async function start() {
         'Skipping demo seed (set SEED_DEMO_DATA=true to enable)',
       );
     }
-    await app.listen({ port: config.port, host: '0.0.0.0' });
+    await app.listen({ port: config.port, host: config.listenHost });
     app.log.info({ category: 'http', port: config.port }, '🍄 Micopay MVP Backend running');
     app.log.info({ category: 'http', mockStellar: config.mockStellar }, `Mock Stellar: ${config.mockStellar ? 'ON (no on-chain verification)' : 'OFF (real Soroban RPC)'}`);
     app.log.info({ category: 'http', database: config.databaseUrl.replace(/\/\/.*@/, '//***@') }, 'Database connected');
@@ -691,7 +770,12 @@ async function start() {
     await startEventListener();
     startRefundSweep();
     startReconciliation();
-    startComplianceJob();
+    // Los informes al SAT son de mainnet; testnet no genera ni registra.
+    if (rowNetwork() === 'public') {
+      startComplianceJob();
+    } else {
+      app.log.info({ category: 'compliance' }, '[compliance] Off on the testnet backend');
+    }
   } catch (err) {
     app.log.error(err);
     process.exit(1);

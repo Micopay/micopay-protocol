@@ -219,6 +219,22 @@ const ESCROW_PAID_REPORT_CONTRACT_IDS = (process.env.ESCROW_PAID_REPORT_CONTRACT
 export const config = {
   port: parseInt(process.env.PORT || '3000', 10),
   databaseUrl: process.env.DATABASE_URL || 'postgresql://localhost:5432/micopay_dev',
+  /** Login de solo lectura de la consola (db/consoleDb.ts). Vacío: usa DATABASE_URL. */
+  consoleDatabaseUrl: process.env.CONSOLE_DATABASE_URL || '',
+  /** Login de la consola que solo escribe notas, actividad y casos. Vacío: usa DATABASE_URL. */
+  consoleWriterDatabaseUrl: process.env.CONSOLE_WRITER_DATABASE_URL || '',
+  /**
+   * Fase 2 de testnet (testnetProxy.ts): host público de testnet que este
+   * backend de mainnet pasa al contenedor de al lado. Vacío: no pasa nada.
+   */
+  testnetProxyHost: (process.env.TESTNET_PROXY_HOST || '').trim().toLowerCase(),
+  testnetProxyUpstream: process.env.TESTNET_PROXY_UPSTREAM || 'http://127.0.0.1:3001',
+  /** Interfaz donde escucha. El backend de testnet usa 127.0.0.1: solo le llega el paso de mainnet. */
+  listenHost: process.env.LISTEN_HOST || '0.0.0.0',
+  /** Sin RPC al arrancar, no arranca (testnet). Mainnet sigue sirviendo, como antes. */
+  escrowNetworkCheckStrict: process.env.ESCROW_NETWORK_CHECK_STRICT === 'true',
+  /** Barrido de reembolsos y resolución de locks enviados (firma con la plataforma). */
+  refundSweepEnabled: process.env.REFUND_SWEEP_ENABLED !== 'false',
 
   // Stellar
   stellarRpcUrl: process.env.STELLAR_RPC_URL || 'https://soroban-testnet.stellar.org',
@@ -286,6 +302,11 @@ export const config = {
 
   // Demo data seeding (B-4): only seed when explicitly enabled
   seedDemoData: process.env.SEED_DEMO_DATA === 'true',
+  // Plan de testnet 1A: con `false` las migraciones corren solo en la tarea
+  // aparte (`node dist/db/migrate.js`) y el backend no sirve si a la base le
+  // falta alguna migración de su imagen. Por omisión siguen corriendo al
+  // arrancar, como antes.
+  migrateOnBoot: process.env.MIGRATE_ON_BOOT !== 'false',
 
   // DB fallback (B-3): the ephemeral in-memory store is an explicit opt-in only;
   // in production a missing PostgreSQL connection is fatal unless this is set.
@@ -354,6 +375,15 @@ export const config = {
   merchantDisputePauseThreshold: parseInt(process.env.MERCHANT_DISPUTE_PAUSE_THRESHOLD || '3', 10),
   adminApiKey: process.env.ADMIN_API_KEY || '',
 
+  // Consola de administración (A4, Micopay/micopay-admin#5). Sin estos dos
+  // valores /api/admin niega todo: nunca queda abierta por falta de config.
+  // CF_ACCESS_TEAM_DOMAIN: https://<equipo>.cloudflareaccess.com (es el `iss`).
+  // CF_ACCESS_AUD: el "Application Audience (AUD) Tag" de la app en Access.
+  cfAccessTeamDomain: (process.env.CF_ACCESS_TEAM_DOMAIN || '').trim().replace(/\/+$/, ''),
+  cfAccessAud: (process.env.CF_ACCESS_AUD || '').trim(),
+  // Origen de la consola: las escrituras de /api/admin solo se aceptan desde aquí.
+  consoleOrigin: (process.env.CONSOLE_ORIGIN || 'https://admin.micopay.com.mx').trim().replace(/\/+$/, ''),
+
   // Tiered KYC gate (#314) — audit-only (never blocks) until this is
   // explicitly enabled. The "no Level 0 for cash↔crypto" floor is a verified
   // legal rule (identification from the first peso); the exact per-tier amounts
@@ -412,7 +442,39 @@ export function validateConfig() {
     }
   }
 
+  // Solo mainnet pasa tráfico a testnet; un testnet que se pasara a sí mismo
+  // se quedaría en un ciclo.
+  if (config.testnetProxyHost && config.stellarNetwork.toUpperCase() !== 'PUBLIC') {
+    errors.push('TESTNET_PROXY_HOST is only allowed on the PUBLIC backend.');
+  }
+
+  // C0: el entorno de Didit decide qué aprobaciones cuentan. Un valor raro no
+  // se interpreta: con 'live' mal escrito, el backend aceptaría sandbox.
+  const diditEnvironment = process.env.DIDIT_ENVIRONMENT;
+  if (diditEnvironment !== undefined && diditEnvironment !== 'live' && diditEnvironment !== 'sandbox') {
+    errors.push("DIDIT_ENVIRONMENT must be 'live' or 'sandbox'.");
+  }
+
   if (config.isProduction) {
+    // Fase 2 de testnet: en producción la red se declara exacta (rowNetwork
+    // toma cualquier otro valor por PUBLIC) y el esquema lo pone la tarea de
+    // migración, nunca el arranque ni una base en memoria.
+    if (config.stellarNetwork !== 'PUBLIC' && config.stellarNetwork !== 'TESTNET') {
+      errors.push("STELLAR_NETWORK must be exactly 'PUBLIC' or 'TESTNET' in production.");
+    }
+    if (config.migrateOnBoot) errors.push('MIGRATE_ON_BOOT must be false in production.');
+    if (config.seedDemoData) errors.push('SEED_DEMO_DATA must be off in production.');
+    if (config.allowInMemoryDb) errors.push('ALLOW_IN_MEMORY_DB must be off in production.');
+
+    // En producción el entorno se declara, no se supone, y llega con su llave,
+    // sus dos workflows y su secreto: cambiar uno sin los otros mezclaría
+    // sesiones de un entorno con avisos del otro.
+    if (diditEnvironment === undefined) {
+      errors.push("DIDIT_ENVIRONMENT is required in production ('live' or 'sandbox').");
+    }
+    for (const name of ['DIDIT_API_KEY', 'DIDIT_WORKFLOW_ID', 'DIDIT_WORKFLOW_ID_L2', 'DIDIT_WEBHOOK_SECRET']) {
+      if (!process.env[name]) errors.push(`${name} is required in production.`);
+    }
     if (!process.env.JWT_SECRET || config.jwtSecret === 'dev_jwt_secret' || config.jwtSecret.length < 32) {
       errors.push("JWT_SECRET is missing or too weak (min 32 chars) — required in production.");
     }
@@ -488,6 +550,7 @@ export function getCorsOptions() {
       origin: true,
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+      exposedHeaders: ['X-Micopay-Network'],
     };
   }
 
@@ -497,6 +560,9 @@ export function getCorsOptions() {
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
+    // Sin esto el navegador y la WebView esconden el encabezado a la app, y la
+    // app trata la respuesta como de otra red (networkAnnounce.ts).
+    exposedHeaders: ['X-Micopay-Network'],
     maxAge: 86400, // 24 hours
   };
 }

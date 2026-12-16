@@ -96,6 +96,8 @@
      Rojo de Contact.jsx (.ct-err / .ct-alerta); aviso de AvisoBeta.astro. */
   --color-rojo: #c0392b;
   --color-rojo-suave: #fdecec;
+  /* Testnet (plan de testnet §6.4): franja y selector. Contra --color-papel pasa AA. */
+  --color-testnet: #5b2a86;
   --color-aviso: #fff8e6;
   --color-aviso-borde: #f0d99b;
   --color-aviso-texto: #8a6417;

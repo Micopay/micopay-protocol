@@ -4,6 +4,8 @@ import { readJSON, writeJSON, removeKey } from '../services/secureStorage';
 import { requireUserPresence, type PresenceReason } from './userPresence';
 import { StellarKeyVault, type NativeVaultStatus } from './nativeKeyVault';
 import { IS_EXTERNAL_SIGNER } from './signer/mode';
+import { configuredNetworkPassphrase } from '../constants/escrowCatalog';
+import { assertSignableTransaction } from '../services/escrowSigningPolicy';
 
 const KEYPAIR_KEY = 'stellar_keypair';
 
@@ -123,6 +125,14 @@ export async function signTransactionXdr(
     networkPassphrase: string,
     reason: PresenceReason = 'sign_request',
 ): Promise<string> {
+    // Antes de cualquier firmador: si la transaccion llama a un contrato, tiene
+    // que ser un escrow del catalogo con la forma exacta de la funcion pedida.
+    assertSignableTransaction(TransactionBuilder.fromXDR(xdr, networkPassphrase), {
+        account: (await getPublicKey()) ?? '',
+        reason,
+        networkPassphrase,
+        expectedPassphrase: configuredNetworkPassphrase(),
+    });
     if (IS_EXTERNAL_SIGNER) {
         return (await import('./signer/externalSigner')).signWithWallet(xdr, networkPassphrase);
     }

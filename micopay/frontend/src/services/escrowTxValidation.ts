@@ -12,6 +12,7 @@ import { Buffer } from 'buffer';
 import { getPublicKey } from '../lib/keystore';
 import type { TradeData } from './api';
 import i18n from '../i18n';
+import { PROFILE } from '../network/profile';
 
 const tr = (key: string, options?: Record<string, unknown>) => i18n.t(key, options);
 
@@ -28,9 +29,7 @@ export class EscrowTxMismatchError extends Error {
 }
 
 function configuredNetworkPassphrase(): string {
-  if (import.meta.env.VITE_NETWORK_PASSPHRASE) return import.meta.env.VITE_NETWORK_PASSPHRASE;
-  const network = (import.meta.env.VITE_STELLAR_NETWORK || 'TESTNET').toUpperCase();
-  return network === 'PUBLIC' || network === 'MAINNET' ? Networks.PUBLIC : Networks.TESTNET;
+  return PROFILE.passphrase;
 }
 
 function bytesEqual(actual: unknown, expected: Uint8Array): boolean {
