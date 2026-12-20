@@ -5,11 +5,12 @@ import { Buffer } from 'buffer';
 import { buildTxUrl } from '../utils/stellarExplorer';
 import { decodeTransactionXdr } from './transactionDecoder';
 import i18n from '../i18n';
+import { PROFILE } from '../network/profile';
 
 const tr = (key: string, options?: Record<string, unknown>) => i18n.t(key, options);
 
-const HORIZON_URL = import.meta.env.VITE_HORIZON_URL || 'https://horizon-testnet.stellar.org';
-const NETWORK_PASSPHRASE = import.meta.env.VITE_NETWORK_PASSPHRASE || Networks.TESTNET;
+const HORIZON_URL = PROFILE.horizonUrl;
+const NETWORK_PASSPHRASE = PROFILE.passphrase;
 
 const server = new Horizon.Server(HORIZON_URL);
 

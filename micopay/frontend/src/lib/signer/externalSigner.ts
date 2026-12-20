@@ -1,5 +1,6 @@
 import { Keypair, Networks, TransactionBuilder } from '@stellar/stellar-sdk';
 import i18n from '../../i18n';
+import { PROFILE, networkScopedKey } from '../../network/profile';
 
 const tr = (key: string, options?: Record<string, unknown>) => i18n.t(key, options);
 
@@ -20,8 +21,9 @@ export interface WalletBackend {
   onChange(listener: (change: { address?: string; networkPassphrase?: string; disconnected?: boolean }) => void): void;
 }
 
-const ADDRESS_KEY = 'micopay_wallet_address';
-const NETWORK_PASSPHRASE = import.meta.env.VITE_NETWORK_PASSPHRASE || Networks.TESTNET;
+// La cuenta conectada es de una red: la de la otra no se reusa al cambiar.
+const ADDRESS_KEY = networkScopedKey('micopay_wallet_address');
+const NETWORK_PASSPHRASE = PROFILE.passphrase;
 
 let backendPromise: Promise<WalletBackend> | null = null;
 let loadBackend = async (): Promise<WalletBackend> => (await import('./stellarKit')).createKitBackend();

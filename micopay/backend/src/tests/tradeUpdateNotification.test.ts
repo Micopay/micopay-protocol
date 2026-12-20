@@ -87,7 +87,8 @@ async function testAgentCancelTellsClientWhenFundsReturn() {
 
   strictEqual(sent.length, 1, "un solo aviso");
   strictEqual(sent[0].token, client.token, "va al cliente, no al agente que cancelo");
-  deepStrictEqual(sent[0].data, { type: "trade_update", kind: "cancelled", tradeId });
+  // Corre como testnet (la red por defecto en desarrollo): el aviso lo dice.
+  deepStrictEqual(sent[0].data, { type: "trade_update", kind: "cancelled", tradeId, network: "testnet" });
   ok(sent[0].body.includes("a partir de las"), `dice desde cuando regresan los fondos: ${sent[0].body}`);
   console.log("  ✓ si el agente cancela, el cliente sabe desde cuando regresan sus fondos");
 }

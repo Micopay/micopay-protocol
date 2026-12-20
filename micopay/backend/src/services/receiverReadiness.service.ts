@@ -19,6 +19,12 @@ import { AppError, UpstreamError } from '../utils/errors.js';
  * `frontend/src/services/api.ts`), asi que una trustline faltante no bloquea si
  * la cuenta tiene XLM para su reserva. La cuenta inexistente si bloquea: crearla
  * exige que alguien mas la fondee.
+ *
+ * Ensayo F2 (2026-12-06, testnet): una trustline que YA existe tambien puede
+ * impedir el `release`. El `lock` pasa (solo mueve fondos del vendedor) y el
+ * `release` falla en el token si la trustline del buyer esta congelada por el
+ * emisor (el USDC de Circle es `auth_revocable`) o si su limite no deja
+ * espacio para el monto. La app no la recrea porque ya existe.
  */
 
 /** Reserva base de la red, en XLM (protocolo actual). */
@@ -32,7 +38,8 @@ export const RELEASE_FEE_BUFFER_XLM = 0.1;
 
 export type ReceiverReadiness =
   | { ready: true }
-  | { ready: false; reason: 'account_not_found' | 'insufficient_xlm'; requiredXlm?: number; spendableXlm?: number };
+  | { ready: false; reason: 'account_not_found' | 'insufficient_xlm'; requiredXlm?: number; spendableXlm?: number }
+  | { ready: false; reason: 'trustline_frozen' | 'trustline_limit'; assetCode: string };
 
 interface HorizonBalance {
   asset_type: string;
@@ -40,6 +47,28 @@ interface HorizonBalance {
   asset_issuer?: string;
   balance: string;
   selling_liabilities?: string;
+  buying_liabilities?: string;
+  limit?: string;
+  is_authorized?: boolean;
+}
+
+/** Monto de Horizon ("12.3456789") a stroops, sin pasar por punto flotante. */
+function toStroops(amount: string | undefined): bigint {
+  const [whole, frac = ''] = String(amount ?? '0').split('.');
+  return BigInt(whole || '0') * 10_000_000n + BigInt((frac + '0000000').slice(0, 7));
+}
+
+/**
+ * Una trustline existente puede recibir `receiveStroops` si esta autorizada y
+ * su limite deja espacio. Sin monto solo se revisa la autorizacion.
+ */
+function trustlineProblem(b: HorizonBalance, receiveStroops?: bigint): 'trustline_frozen' | 'trustline_limit' | null {
+  if (b.is_authorized === false) return 'trustline_frozen';
+  if (receiveStroops !== undefined && b.limit !== undefined) {
+    const room = toStroops(b.limit) - toStroops(b.balance) - toStroops(b.buying_liabilities);
+    if (room < receiveStroops) return 'trustline_limit';
+  }
+  return null;
 }
 
 export interface HorizonAccount {
@@ -62,6 +91,8 @@ export function evaluateReceiverAccount(
   assetCode: string,
   /** WP6: emisor del token del escrow. Sin el, se compara solo el codigo. */
   assetIssuer?: string,
+  /** Lo que el buyer recibe en el `release`, en stroops del activo. */
+  receiveStroops?: bigint,
 ): ReceiverReadiness {
   if (!account) return { ready: false, reason: 'account_not_found' };
 
@@ -74,12 +105,22 @@ export function evaluateReceiverAccount(
   const code = assetCode.trim().toUpperCase();
   // Una trustline del mismo codigo pero de otro emisor no sirve: hay que crear
   // la correcta, y con ella su reserva.
-  const needsTrustline =
-    code !== 'XLM' &&
-    !account.balances.some((b) =>
+  const trustlines = code === 'XLM'
+    ? []
+    : account.balances.filter((b) =>
       b.asset_type !== 'native'
       && b.asset_code?.toUpperCase() === code
       && (!assetIssuer || b.asset_issuer === assetIssuer));
+  const needsTrustline = code !== 'XLM' && trustlines.length === 0;
+
+  // Sin emisor configurado puede haber varias con el mismo codigo: basta con
+  // que una pueda recibir. Con emisor, hay a lo mas una.
+  if (trustlines.length > 0) {
+    const problems = trustlines.map((b) => trustlineProblem(b, receiveStroops));
+    if (problems.every((p) => p !== null)) {
+      return { ready: false, reason: problems[0]!, assetCode: code };
+    }
+  }
 
   const requiredXlm = RELEASE_FEE_BUFFER_XLM + (needsTrustline ? BASE_RESERVE_XLM : 0);
   if (spendableXlm < requiredXlm) {
@@ -110,19 +151,29 @@ function horizonUrl(): string {
 
 export class ReceiverNotReadyError extends AppError {
   constructor(public readonly readiness: Exclude<ReceiverReadiness, { ready: true }>, receiverIsCaller: boolean) {
+    const asset = 'assetCode' in readiness ? readiness.assetCode : '';
+    const requiredXlm = 'requiredXlm' in readiness ? readiness.requiredXlm : undefined;
     const userMessage =
-      readiness.reason === 'account_not_found'
+      readiness.reason === 'trustline_frozen'
+        ? receiverIsCaller
+          ? `Tu cuenta de ${asset} esta congelada por el emisor y no puede recibir. Elige otro activo.`
+          : `Este agente no puede recibir ${asset} en este momento. Elige otro agente.`
+      : readiness.reason === 'trustline_limit'
+        ? receiverIsCaller
+          ? `El limite de ${asset} de tu billetera no alcanza para este monto. Sube el limite o elige un monto menor.`
+          : `Este agente no puede recibir este monto en ${asset}. Elige otro agente.`
+      : readiness.reason === 'account_not_found'
         ? receiverIsCaller
           ? 'Tu cuenta todavia no esta activa en la red. Agrega XLM a tu billetera para poder recibir.'
           : 'Este agente todavia no puede recibir pagos. Elige otro agente.'
         : receiverIsCaller
-          ? `Necesitas al menos ${readiness.requiredXlm} XLM disponibles para recibir y pagar la comision de red.`
+          ? `Necesitas al menos ${requiredXlm} XLM disponibles para recibir y pagar la comision de red.`
           : 'Este agente no tiene XLM suficiente para recibir el pago. Elige otro agente.';
     super(
       'RECEIVER_NOT_READY',
       userMessage,
       `Escrow buyer cannot receive: ${readiness.reason}` +
-        (readiness.requiredXlm !== undefined ? ` (spendable ${readiness.spendableXlm} XLM, required ${readiness.requiredXlm})` : ''),
+        ('requiredXlm' in readiness && readiness.requiredXlm !== undefined ? ` (spendable ${readiness.spendableXlm} XLM, required ${readiness.requiredXlm})` : ''),
       422,
     );
   }
@@ -138,6 +189,8 @@ export async function assertReceiverCanReceive(params: {
   stellarAddress: string;
   assetCode: string;
   receiverIsCaller: boolean;
+  /** Lo que el buyer recibe en el `release`, en stroops del activo. */
+  receiveStroops?: bigint;
 }): Promise<void> {
   if (config.mockStellar) return;
 
@@ -162,6 +215,6 @@ export async function assertReceiverCanReceive(params: {
   }
 
   const issuer = config.escrowAssetIssuers[params.assetCode.trim().toUpperCase()];
-  const readiness = evaluateReceiverAccount(account, params.assetCode, issuer);
+  const readiness = evaluateReceiverAccount(account, params.assetCode, issuer, params.receiveStroops);
   if (!readiness.ready) throw new ReceiverNotReadyError(readiness, params.receiverIsCaller);
 }

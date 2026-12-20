@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback } from 'react';
 import { getPublicKey } from '../lib/keystore';
 import { getUsdcMxnRate } from '../services/api';
+import { PROFILE } from '../network/profile';
 
-const HORIZON_URL = import.meta.env.VITE_HORIZON_URL || 'https://horizon-testnet.stellar.org';
+const HORIZON_URL = PROFILE.horizonUrl;
 
 export interface TokenBalance {
   code: string;

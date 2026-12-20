@@ -3,13 +3,15 @@
  *
  * En Play, CETES y Blend aún no mueven el dinero de la persona de verdad, así
  * que se muestran pero no se abren. Esto fija tres cosas:
- *   1. `.env.play` es `.env.testnet` con las dos funciones apagadas, y nada más
- *      distinto (si alguien cambia testnet y olvida Play, aquí truena).
+ *   1. `.env.play` es `.env.mainnet` con esas funciones apagadas, y nada más
+ *      distinto (si alguien cambia mainnet y olvida Play, aquí truena). Desde
+ *      la fase 3 de testnet el APK trae las dos redes; Play arranca en mainnet.
+ *      En testnet esas funciones nunca se abren (features.ts).
  *   2. Explorar muestra las tarjetas con "Próximamente" en vez de esconderlas.
  *   3. Las rutas /cetes y /blend no abren la pantalla real cuando están apagadas.
  */
 
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { render, screen } from '@testing-library/react';
@@ -40,10 +42,16 @@ describe('.env.play', () => {
     expect(play.VITE_ENABLE_BLEND).toBe('false');
   });
 
-  it('en todo lo demás es igual a .env.testnet', () => {
-    const { VITE_ENABLE_DEFI_TRADING: _a, VITE_ENABLE_SPEI_RAMP: _b, VITE_ENABLE_BLEND: _e, ...play } = vars('.env.play');
-    const { VITE_ENABLE_DEFI_TRADING: _c, VITE_ENABLE_SPEI_RAMP: _d, VITE_ENABLE_BLEND: _f, ...testnet } = vars('.env.testnet');
-    expect(play).toEqual(testnet);
+  it('en todo lo demás es igual a .env.mainnet', () => {
+    const {
+      VITE_ENABLE_DEFI_TRADING: _a,
+      VITE_ENABLE_SPEI_RAMP: _b,
+      VITE_ENABLE_BLEND: _e,
+      VITE_ENABLE_BANK_WITHDRAW: _g,
+      ...play
+    } = vars('.env.play');
+    expect(play).toEqual(vars('.env.mainnet'));
+    expect(play.VITE_DEFAULT_NETWORK).toBe('PUBLIC');
   });
 
   it('existe el script build:play', () => {
@@ -52,8 +60,12 @@ describe('.env.play', () => {
 });
 
 describe('features', () => {
+  // Las banderas solo cuentan en mainnet; la suite corre en testnet.
+  beforeEach(() => vi.stubEnv('VITE_DEFAULT_NETWORK', 'PUBLIC'));
+
   it('#12: Blend tiene bandera propia y CETES no la enciende', async () => {
     vi.resetModules();
+    vi.stubEnv('VITE_DEFAULT_NETWORK', 'PUBLIC');
     vi.stubEnv('VITE_ENABLE_DEFI_TRADING', 'true');
     vi.stubEnv('VITE_ENABLE_BLEND', '');
     const f = await import('../constants/features');
@@ -69,6 +81,21 @@ describe('features', () => {
     const f = await import('../constants/features');
     expect(f.CETES_AVAILABLE).toBe(false);
     expect(f.BLEND_AVAILABLE).toBe(false);
+  });
+
+  it('en testnet CETES, SPEI, Blend y el retiro a banco no se abren aunque la bandera diga que si', async () => {
+    // Etherfuse y Blend apuntan a mainnet: abrirlos con una sesion de testnet
+    // mezclaria las redes.
+    vi.stubEnv('VITE_DEFAULT_NETWORK', 'TESTNET');
+    vi.stubEnv('VITE_ENABLE_DEFI_TRADING', 'true');
+    vi.stubEnv('VITE_ENABLE_SPEI_RAMP', 'true');
+    vi.stubEnv('VITE_ENABLE_BLEND', 'true');
+    vi.stubEnv('VITE_ENABLE_BANK_WITHDRAW', 'true');
+    const f = await import('../constants/features');
+    expect(f.CETES_AVAILABLE).toBe(false);
+    expect(f.BLEND_AVAILABLE).toBe(false);
+    expect(f.SPEI_RAMP_ENABLED).toBe(false);
+    expect(f.BANK_WITHDRAW_ENABLED).toBe(false);
   });
 
   it('la rampa SPEI sola abre CETES pero no Blend', async () => {

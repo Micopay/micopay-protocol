@@ -1,6 +1,6 @@
+import { IS_PUBLIC } from '../network/profile';
 // stellar.expert uses "public" (not "mainnet") as the network segment for mainnet.
-const STELLAR_NETWORK = (import.meta.env.VITE_STELLAR_NETWORK || 'TESTNET').toUpperCase();
-const EXPLORER_NETWORK_SEGMENT = STELLAR_NETWORK === 'PUBLIC' || STELLAR_NETWORK === 'MAINNET' ? 'public' : 'testnet';
+const EXPLORER_NETWORK_SEGMENT = IS_PUBLIC ? 'public' : 'testnet';
 
 /** Nombre de la red para la UI: "Mainnet" o "Testnet". */
 export const STELLAR_NETWORK_LABEL = EXPLORER_NETWORK_SEGMENT === 'public' ? 'Mainnet' : 'Testnet';

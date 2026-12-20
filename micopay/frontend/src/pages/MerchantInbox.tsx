@@ -14,6 +14,7 @@ import {
 import { parseQRPayload } from '../utils/qrPayload';
 import { confirmCashReceived, cashConfirmErrorMessage } from '../utils/cashConfirm';
 import SupportLink from '../components/SupportLink';
+import AgentLocationCard from '../components/AgentLocationCard';
 import { Pill } from '../components/ui';
 import { getPushPermission, requestPushPermission, type PushPermission } from '../lib/push';
 
@@ -338,11 +339,13 @@ interface MerchantInboxProps {
    * que el agente escanee en el momento en que entrega el efectivo.
    */
   autoScan?: boolean;
+  /** Atajo para fijar o actualizar la ubicación sin ir a buscarla a Ajustes. */
+  onOpenLocation?: () => void;
 }
 
 // ── Main component ─────────────────────────────────────────────────────────
 
-const MerchantInbox = ({ token, onBack, onOpenTrade, autoScan = false }: MerchantInboxProps) => {
+const MerchantInbox = ({ token, onBack, onOpenTrade, autoScan = false, onOpenLocation }: MerchantInboxProps) => {
   const { t } = useTranslation();
   const [trades, setTrades] = useState<MerchantTrade[]>([]);
   const [loading, setLoading] = useState(true);
@@ -499,6 +502,8 @@ const MerchantInbox = ({ token, onBack, onOpenTrade, autoScan = false }: Merchan
       </header>
 
       <main className="pt-[calc(6rem+env(safe-area-inset-top))] px-6 pb-32">
+        {token && onOpenLocation && <AgentLocationCard token={token} onOpen={onOpenLocation} />}
+
         {/* Sin permiso de avisos: el agente no se entera con la app cerrada */}
         {!IS_EXTERNAL_SIGNER && (pushPermission === 'prompt' || pushPermission === 'denied') && token && (
           <div className="mb-4 rounded-sm p-4 bg-amber-50 border border-amber-200">

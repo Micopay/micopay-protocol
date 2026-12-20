@@ -4,35 +4,63 @@ import { config, type KycOperationType } from '../config.js';
 import { logAuditEvent } from './audit.service.js';
 import { KycTierInsufficientError, KycMonthlyCapExceededError } from '../utils/errors.js';
 import { withKeyedLock } from '../lib/keyedMutex.js';
+import { currentDiditEnvironment } from './didit.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type GateDecision = 'pass' | 'block';
 
-interface UserKycRow {
-  kyc_level: number | null;
-  kyc_level_verified_at: string | null;
+/**
+ * Effective KYC level right now (C0): the highest level among the Didit
+ * sessions approved in THIS backend's Didit environment (DIDIT_ENVIRONMENT),
+ * approved within config.kycLevelExpiryDays. Expiry keeps a one-time
+ * verification from being treated as permanent (#314's "tier expiry and
+ * renewal logic"); renewing at the same level counts from the newest approval.
+ *
+ * `users.kyc_level` is only a cache of this; no decision reads it. A sandbox
+ * approval never counts in live, even one that arrives late, and a sandbox L2
+ * plus a live L1 is L1.
+ */
+export async function getEffectiveKycLevel(
+  userId: string,
+  q: KycSessionReader = db,
+): Promise<number> {
+  return (await getEffectiveKyc(userId, q)).level;
+}
+
+/** Lo minimo para leer sesiones: `db` o el cliente de una transaccion. */
+export interface KycSessionReader {
+  getMany<T = any>(text: string, params?: any[]): Promise<T[]>;
 }
 
 /**
- * Effective KYC level right now: the stored tier, downgraded to 0 if the
- * verification is older than config.kycLevelExpiryDays. Expiry keeps a
- * one-time verification from being treated as permanent (#314's "tier
- * expiry and renewal logic").
+ * El nivel vigente y la aprobacion mas reciente que lo sostiene. La fecha es
+ * la que se copia a la cache `users.kyc_level_verified_at`.
  */
-export async function getEffectiveKycLevel(userId: string): Promise<number> {
-  const user = await db.getOne<UserKycRow>(
-    `SELECT kyc_level, kyc_level_verified_at FROM users WHERE id = $1`,
-    [userId],
+export async function getEffectiveKyc(
+  userId: string,
+  q: KycSessionReader = db,
+): Promise<{ level: number; verifiedAt: Date | null }> {
+  const since = new Date(Date.now() - config.kycLevelExpiryDays * DAY_MS).toISOString();
+  const sessions = await q.getMany<{ requested_level: number | string; approved_at: string | Date }>(
+    `SELECT requested_level, approved_at FROM kyc_didit_sessions
+     WHERE user_id = $1 AND environment = $2 AND status = 'approved' AND approved_at > $3`,
+    [userId, currentDiditEnvironment(), since],
   );
-  if (!user || !user.kyc_level) return 0;
-  if (!user.kyc_level_verified_at) return 0;
 
-  const verifiedAtMs = new Date(user.kyc_level_verified_at).getTime();
-  const expiresAtMs = verifiedAtMs + config.kycLevelExpiryDays * DAY_MS;
-  if (Date.now() >= expiresAtMs) return 0;
-
-  return user.kyc_level;
+  let level = 0;
+  let verifiedAt: Date | null = null;
+  for (const s of sessions) {
+    const sessionLevel = Number(s.requested_level) || 0;
+    const at = new Date(s.approved_at);
+    if (sessionLevel > level) {
+      level = sessionLevel;
+      verifiedAt = at;
+    } else if (sessionLevel === level && level > 0 && verifiedAt && at > verifiedAt) {
+      verifiedAt = at;
+    }
+  }
+  return { level, verifiedAt };
 }
 
 /**

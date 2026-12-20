@@ -23,6 +23,24 @@ jobs:
     defaults:
       run:
         working-directory: micopay/backend
+    # A1: las pruebas de transacciones necesitan PostgreSQL real; el store en
+    # memoria no tiene transacciones y una prueba ahí pasaría en falso.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: micopay
+          POSTGRES_PASSWORD: micopay
+          POSTGRES_DB: micopay_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U micopay -d micopay_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://micopay:micopay@localhost:5432/micopay_ci
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -33,6 +51,81 @@ jobs:
       - run: npm ci
       - name: Build (tsc) — BLOQUEANTE
         run: npm run build
+      - name: Migraciones contra PostgreSQL — BLOQUEANTE
+        run: npm run migrate
+      - name: Tests de withTransaction (A1, PostgreSQL real) — BLOQUEANTE
+        run: npm run test:with-transaction
+      - name: Tests del esquema de casos (A10, PostgreSQL real) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:support-cases-schema
+      - name: Tests de staff_members (A3, PostgreSQL real) — BLOQUEANTE
+        # Si una escritura sale de la transacción puede quedarse esperando un
+        # candado que tiene la propia transacción: mejor fallar que colgarse.
+        timeout-minutes: 5
+        run: npm run test:staff-members
+      - name: Tests de /api/admin con Cloudflare Access (A4, PostgreSQL real) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:admin-console-auth
+      - name: Tests de las rutas de datos de la consola — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:admin-console-data
+      - name: Tests de personas en /api/admin (A5, PostgreSQL real) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:admin-console-users
+      - name: Tests de notas, actividad y casos de la consola (A6, A7, A10, B5, PostgreSQL real) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:admin-console-writes
+      # Fase 2 de testnet: el paso por host a testnet (con 503 si cae), el login
+      # de la red al arrancar y los informes solo en mainnet.
+      - name: Tests de testnet junto a mainnet (fase 2) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:testnet-fase2
+      - name: Tests de testnet junto a mainnet (fase 3) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:testnet-fase3
+      - name: Tests del listener de eventos — BLOQUEANTE
+        run: npm run test:event-listener
+      - name: Tests de eventos del escrow (B4, PostgreSQL real) — BLOQUEANTE
+        run: npm run test:escrow-events
+      - name: Tests del inventario por red — BLOQUEANTE
+        run: npm run test:trades-network-inventory
+      - name: Tests de preparación de agentes — BLOQUEANTE
+        run: npm run test:agent-readiness
+      # B5 (micopay-admin#15): operaciones de la consola. La de PostgreSQL
+      # crea y borra su propia base con el usuario del servicio.
+      - name: Tests de operaciones de la consola — BLOQUEANTE
+        run: npm run test:admin-trades
+      - name: Tests de operaciones de la consola (PostgreSQL real) — BLOQUEANTE
+        env:
+          ADMIN_DATABASE_URL: postgresql://micopay:micopay@localhost:5432/postgres
+        run: npm run test:admin-trades-pg
+      # Plan de testnet, criterio 1 para abrir 1C: el SQL del corte sobre el
+      # esquema real, con el pool de pg conectado como cada login.
+      - name: Tests del aislamiento por red (corte 1C, RLS) — BLOQUEANTE
+        timeout-minutes: 5
+        env:
+          ADMIN_DATABASE_URL: postgresql://micopay:micopay@localhost:5432/postgres
+        run: npm run test:rls-1c-pg
+      - name: Tests del mapa de agentes — BLOQUEANTE
+        run: npm run test:agent-map
+      # C0: el nivel de KYC sale de las sesiones de Didit del entorno del
+      # backend. Los locks del webhook y la caché necesitan PostgreSQL real.
+      - name: Tests del nivel de KYC por entorno (C0) — BLOQUEANTE
+        run: npm run test:kyc-gate
+      - name: Tests del webhook de Didit (C0) — BLOQUEANTE
+        run: |
+          npm run test:didit-webhook
+          npm run test:didit-sim
+          npm run test:kyc-didit
+      - name: Tests de flujo de operaciones (agente sin KYC vigente) — BLOQUEANTE
+        run: npm run test:trade-flow
+      # La lista de pendientes y el detalle para la app usan JOIN e IN, que la
+      # base en memoria no interpreta.
+      - name: Tests de solicitudes de firma — BLOQUEANTE
+        run: npm run test:sign-requests
+      # Al final: pausa a todos los agentes de la base sin KYC live.
+      - name: Tests del cambio a Didit live (C0) — BLOQUEANTE
+        run: npm run test:didit-cutover
 
   frontend:
     name: Frontend build + tests (micopay/frontend)

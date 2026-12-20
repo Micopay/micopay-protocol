@@ -37,8 +37,9 @@ export async function tradeRoutes(app: FastifyInstance) {
    * instead of rejecting them (pinned by tradeFlow.test.ts), so a forged
    * provider_id is dropped before the handler runs.
    *
-   * `asset_code` (optional): the escrow asset. Absent -> XLM, so installed APKs
-   * keep working. Error contract:
+   * `asset_code` (optional): the escrow asset. Absent -> ESCROW_ASSET, or the
+   * first deployed escrow when that one has no contract
+   * (resolveRequestedEscrowAsset). Error contract:
    *   400 VALIDATION_ERROR / INVALID_ASSET_CODE — not a string (null, number,
    *       boolean, object), empty, or longer than the column;
    *   422 ASSET_NOT_ENABLED — well-formed code without a deployed escrow.

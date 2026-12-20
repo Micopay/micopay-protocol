@@ -19,9 +19,12 @@ const mem: Record<string, any[]> = {
   trade_disputes: [],
   compliance_alerts: [],
   compliance_filings: [],
+  compliance_filings_net: [],
   device_keys: [],
   sign_requests: [],
   trade_claim_tokens: [],
+  escrow_events: [],
+  escrow_coverage: [],
 };
 
 function memNow() {
@@ -238,7 +241,7 @@ function memQuery(sql: string, params: any[] = []): any[] {
     if (!tableMatch) return [];
     const tableName = tableMatch[1].toLowerCase();
 
-    if (["platform_risk_events", "compliance_alerts", "compliance_filings"].includes(tableName)) {
+    if (["platform_risk_events", "compliance_alerts", "compliance_filings", "compliance_filings_net"].includes(tableName)) {
       throw new Error("Updates and deletions are not allowed on this table (append-only compliance data).");
     }
     const setStr = tableMatch[2];
@@ -265,7 +268,7 @@ function memQuery(sql: string, params: any[] = []): any[] {
     if (!tableMatch) return [];
     const tableName = tableMatch[1].toLowerCase();
 
-    if (["platform_risk_events", "compliance_alerts", "compliance_filings"].includes(tableName)) {
+    if (["platform_risk_events", "compliance_alerts", "compliance_filings", "compliance_filings_net"].includes(tableName)) {
       throw new Error("Updates and deletions are not allowed on this table (append-only compliance data).");
     }
     const whereStr = tableMatch[2];
@@ -415,8 +418,18 @@ export async function execute(text: string, params?: any[]) {
  *
  * @param text   INSERT … RETURNING * statement (no ON CONFLICT clause needed)
  * @param params Positional parameters
- * @param pkCol  Primary-key column name (used to detect duplicates, default 'tx_hash')
+ * @param pkCol  Primary-key column name (used to detect duplicates, default 'tx_hash').
+ *               Una llave compuesta va separada por comas: 'network, tx_hash'.
  */
+/**
+ * Red de este backend con los valores de `micopay_network`. Las escrituras
+ * que van contra una llave con red la mandan explícita: el default por login
+ * solo existe para `micopay_public` y `micopay_testnet`.
+ */
+export function rowNetwork(): 'public' | 'testnet' {
+  return config.stellarNetwork === 'TESTNET' ? 'testnet' : 'public';
+}
+
 export async function insertUnique<T = any>(
   text: string,
   params: any[],
@@ -445,16 +458,95 @@ export async function insertUnique<T = any>(
   if (!valsMatch) return null;
   const vals = valsMatch[1].split(',').map((v) => v.trim());
 
-  const pkIdx = cols.indexOf(pkCol);
-  if (pkIdx === -1) return null;
-  const pkValue = resolveVal(vals[pkIdx], params);
+  const key = pkCol.split(',').map((c) => c.trim());
+  const keyIdx = key.map((c) => cols.indexOf(c));
+  if (keyIdx.includes(-1)) return null;
+  const keyValues = keyIdx.map((i) => resolveVal(vals[i], params));
 
   // Conflict check
-  if ((mem[tableName] ?? []).some((r) => r[pkCol] === pkValue)) return null;
+  if ((mem[tableName] ?? []).some((r) => key.every((c, i) => r[c] === keyValues[i]))) return null;
 
   // No conflict — perform the normal insert
   const rows = memQuery(text, params);
   return (rows[0] as T) ?? null;
 }
 
-export default { pool, query, getOne, getMany, execute, insertUnique, pingDb };
+/**
+ * A1 · Varias escrituras que se guardan juntas o no se guarda ninguna.
+ *
+ * EL HUECO
+ * Las escrituras de la consola (una nota, un caso, el historial) deben guardar
+ * el cambio y su evento de actividad a la vez. Con `execute` suelto, si el
+ * segundo INSERT falla, el primero ya quedó guardado. Y cada servicio que
+ * necesitaba atomicidad abría su propia transacción a mano (`account.service`,
+ * `trade.service`), cada uno con su propia forma de hacer ROLLBACK y liberar
+ * el cliente.
+ *
+ * LO QUE ESTO ES, Y LO QUE NO
+ * - Es: un BEGIN/COMMIT sobre UN cliente del pool. Todo lo que `fn` ejecute con
+ *   `tx` va en la misma transacción; si `fn` lanza, se hace ROLLBACK y el error
+ *   sale tal cual hacia quien llamó.
+ * - No es: protección para lo que `fn` haga con `db.execute` u otra conexión.
+ *   Eso corre fuera de la transacción. Dentro de `fn`, usa solo `tx`.
+ * - Sin PostgreSQL (store en memoria, solo desarrollo y tests): se copia el
+ *   store antes de `fn` y se restaura si `fn` lanza. No aísla escrituras
+ *   concurrentes; para eso está PostgreSQL.
+ */
+export interface TxClient {
+  query(text: string, params?: any[]): Promise<{ rows: any[] }>;
+  getOne<T = any>(text: string, params?: any[]): Promise<T | null>;
+  getMany<T = any>(text: string, params?: any[]): Promise<T[]>;
+  execute(text: string, params?: any[]): Promise<{ rows: any[] }>;
+}
+
+export async function withTransaction<T>(
+  fn: (tx: TxClient) => Promise<T>,
+): Promise<T> {
+  if (pgAvailable && pgPool) {
+    const client = await pgPool.connect();
+    const run = (text: string, params?: any[]) => client.query(text, params);
+    const tx: TxClient = {
+      query: run,
+      execute: run,
+      getOne: async (text, params) => (await run(text, params)).rows[0] ?? null,
+      getMany: async (text, params) => (await run(text, params)).rows,
+    };
+    // Si el ROLLBACK también falla, la conexión quedó en un estado que no
+    // conocemos: se descarta en vez de devolverla al pool.
+    let broken: Error | undefined;
+    try {
+      await client.query("BEGIN");
+      const result = await fn(tx);
+      await client.query("COMMIT");
+      return result;
+    } catch (err) {
+      await client.query("ROLLBACK").catch((rollbackErr: unknown) => {
+        broken =
+          rollbackErr instanceof Error ? rollbackErr : new Error(String(rollbackErr));
+      });
+      throw err;
+    } finally {
+      client.release(broken);
+    }
+  }
+
+  const snapshot = structuredClone(mem);
+  const run = async (text: string, params?: any[]) => ({
+    rows: memQuery(text, params ?? []),
+  });
+  const tx: TxClient = {
+    query: run,
+    execute: run,
+    getOne: async (text, params) => (memQuery(text, params ?? [])[0] ?? null),
+    getMany: async (text, params) => memQuery(text, params ?? []),
+  };
+  try {
+    return await fn(tx);
+  } catch (err) {
+    for (const key of Object.keys(mem)) delete mem[key];
+    Object.assign(mem, snapshot);
+    throw err;
+  }
+}
+
+export default { pool, query, getOne, getMany, execute, insertUnique, pingDb, withTransaction };

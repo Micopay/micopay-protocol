@@ -94,7 +94,8 @@ async function testRecipientGetsNotified() {
   strictEqual(r.notified, 1);
   strictEqual(sent.length, 1);
   strictEqual(sent[0].token, bob.token, "el aviso va a quien recibe");
-  strictEqual(sent[0].title, "Recibiste dinero");
+  // Corre como testnet (la red por defecto en desarrollo): el titulo lo dice.
+  strictEqual(sent[0].title, "[Testnet] Recibiste dinero");
   strictEqual(sent[0].body, `Te llegaron 50 XLM de @${alice.username}.`);
   strictEqual(sent[0].data.type, "payment_received");
   strictEqual(sent[0].data.txHash, h);

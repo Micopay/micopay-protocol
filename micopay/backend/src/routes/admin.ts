@@ -4,8 +4,8 @@ import { pauseUser, unpauseUser } from '../services/abuse.service.js';
 import { getKycAuditTrail, type GateDecision } from '../services/kyc-gate.service.js';
 import { generateMonthlyFiling } from '../services/compliance.service.js';
 import { listAdminDisputes, resolveAdminDispute } from '../services/admin.service.js';
-import { AuthError, NotFoundError } from '../utils/errors.js';
-import db from '../db/schema.js';
+import { AppError, AuthError, NotFoundError } from '../utils/errors.js';
+import db, { rowNetwork } from '../db/schema.js';
 
 async function assertAdminAccess(request: FastifyRequest, reply: FastifyReply) {
   // Check ADMIN_API_KEY if present in headers
@@ -375,11 +375,14 @@ export async function adminRoutes(app: FastifyInstance) {
     const parsedLimit = limit ? parseInt(limit, 10) : 50;
     const queryLimit = isNaN(parsedLimit) || parsedLimit <= 0 ? 50 : Math.min(parsedLimit, 500);
 
+    // Solo los informes de la red de este backend (plan de testnet, §2.3).
     const filings = await db.getMany(
-      `SELECT id, period_start, period_end, filing_type, report_data, is_zero_report, created_at
-       FROM compliance_filings
+      `SELECT id, network, period_start, period_end, filing_type, report_data, is_zero_report, created_at
+       FROM compliance_filings_net
+       WHERE network = $1
        ORDER BY period_start DESC
        LIMIT ${queryLimit}`,
+      [rowNetwork()],
     );
 
     const filtered = filings.filter((row) => {
@@ -395,6 +398,15 @@ export async function adminRoutes(app: FastifyInstance) {
    * Manually trigger compliance filing generation for a specific month.
    */
   app.post('/admin/compliance/filings/trigger', async (request) => {
+    // Plan de testnet §2.6: solo mainnet genera informes; el job tampoco corre en testnet.
+    if (rowNetwork() !== 'public') {
+      throw new AppError(
+        'COMPLIANCE_MAINNET_ONLY',
+        'Los informes solo se generan en mainnet.',
+        'Compliance filings are generated only by the PUBLIC backend',
+        409,
+      );
+    }
     const { year, month } = (request.body as { year?: number | string; month?: number | string } | undefined) ?? {};
     const numericYear = year !== undefined ? Number(year) : NaN;
     const numericMonth = month !== undefined ? Number(month) : NaN;

@@ -2,6 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import type { WalletKitTypes, IWalletKit } from '@reown/walletkit';
 import { getPublicKey, signTransactionXdr } from '../lib/keystore';
 import { getActiveTrades, getTrade } from './api';
+import { ESCROW_CATALOG } from '../constants/escrowCatalog';
 import { resolveEscrowIntent, type EscrowIntent } from './walletIntent';
 import {
   WALLET_SIGN_METHOD,
@@ -15,6 +16,7 @@ import {
   type WalletPolicy,
 } from './walletRequest';
 import i18n from '../i18n';
+import { IS_PUBLIC, PROFILE, networkScopedKey } from '../network/profile';
 
 const tr = (key: string, options?: Record<string, unknown>) => i18n.t(key, options);
 
@@ -36,11 +38,8 @@ export interface WalletSession {
 
 const PROJECT_ID = import.meta.env.VITE_WALLETCONNECT_PROJECT_ID as string | undefined;
 const OFFICIAL_ORIGIN = (import.meta.env.VITE_WALLET_OFFICIAL_ORIGIN as string | undefined) || 'https://app.micopay.com.mx';
-const ALLOWED_CONTRACTS = String(import.meta.env.VITE_ESCROW_ALLOWED_CONTRACTS || '')
-  .split(',').map((id) => id.trim()).filter(Boolean);
-const IS_PUBLIC = ['PUBLIC', 'MAINNET'].includes(String(import.meta.env.VITE_STELLAR_NETWORK || 'TESTNET').toUpperCase());
-const SEP10_SIGNING_KEY = import.meta.env.VITE_SEP10_SIGNING_KEY as string | undefined;
-const SEP10_WEB_AUTH_DOMAIN = (import.meta.env.VITE_SEP10_WEB_AUTH_DOMAIN as string | undefined) || 'api.micopay.app';
+const SEP10_SIGNING_KEY = PROFILE.sep10SigningKey;
+const SEP10_WEB_AUTH_DOMAIN = PROFILE.sep10WebAuthDomain;
 const USER_REJECTED = { code: 5000, message: 'Rechazado' };
 
 let kit: IWalletKit | null = null;
@@ -51,7 +50,7 @@ const seen = new Set<string>();
 const listeners = new Set<() => void>();
 
 export function isWalletConnectEnabled(): boolean {
-  return Capacitor.getPlatform() === 'android' && Boolean(PROJECT_ID) && ALLOWED_CONTRACTS.length > 0;
+  return Capacitor.getPlatform() === 'android' && Boolean(PROJECT_ID) && ESCROW_CATALOG.length > 0;
 }
 
 function notify(): void {
@@ -83,7 +82,7 @@ async function policy(): Promise<WalletPolicy> {
     chainId: chainIdForPassphrase(IS_PUBLIC),
     networkPassphrase: await networkPassphrase(),
     account,
-    allowedContracts: ALLOWED_CONTRACTS,
+    catalog: ESCROW_CATALOG,
     now: Math.floor(Date.now() / 1000),
     sep10SigningKey: SEP10_SIGNING_KEY,
     sep10HomeDomain: new URL(OFFICIAL_ORIGIN).hostname,
@@ -162,7 +161,12 @@ export async function startWalletConnect(token: string): Promise<void> {
         import('@reown/walletkit'),
       ]);
       const instance = await WalletKit.init({
-        core: new Core({ projectId: PROJECT_ID as string }),
+        // Las sesiones de WalletConnect son de una red: cada una guarda las suyas
+        // (§6.3). Mainnet conserva el almacenamiento de siempre.
+        core: new Core({
+          projectId: PROJECT_ID as string,
+          ...(IS_PUBLIC ? {} : { customStoragePrefix: networkScopedKey('micopay-wallet') }),
+        }),
         metadata: {
           name: 'MicoPay',
           description: tr('walletRequestErrors.wcDescription'),

@@ -1,5 +1,4 @@
 import {
-  Address,
   FeeBumpTransaction,
   Transaction,
   TransactionBuilder,
@@ -9,6 +8,8 @@ import {
 } from '@stellar/stellar-sdk';
 import { Buffer } from 'buffer';
 import type { EscrowAction } from './escrowTxValidation';
+import { ContractNotAllowedError, assertEscrowInvocation } from './escrowSigningPolicy';
+import type { EscrowCatalogEntry } from '../constants/escrowCatalog';
 import i18n from '../i18n';
 
 const tr = (key: string, options?: Record<string, unknown>) => i18n.t(key, options);
@@ -48,7 +49,8 @@ export interface WalletPolicy {
   networkPassphrase: string;
   /** Cuenta de esta APK. */
   account: string;
-  allowedContracts: readonly string[];
+  /** Escrows de este build (`escrow-contracts.json`); la web no los elige. */
+  catalog: readonly EscrowCatalogEntry[];
   now: number;
   /** Fijados en el build. Sin llave, la APK no firma retos de inicio de sesion. */
   sep10SigningKey?: string;
@@ -63,8 +65,6 @@ export interface EscrowRequestSummary {
   tradeKey: string;
   kind: 'secret_hash' | 'trade_id';
 }
-
-const EXPECTED_ARGS: Record<EscrowAction, number> = { lock: 6, release: 2, decline: 1, refund: 1, report_paid: 1 };
 
 export function chainIdForPassphrase(isPublic: boolean): string {
   return isPublic ? 'stellar:pubnet' : 'stellar:testnet';
@@ -146,6 +146,14 @@ export function parseSep10Request(xdr: string, policy: WalletPolicy): { homeDoma
   return { homeDomain: challenge.matchedHomeDomain };
 }
 
+const DENIAL_DETAIL: Record<string, () => string> = {
+  op_other_source: () => tr('walletRequestErrors.opOtherAccount'),
+  not_contract_call: () => tr('walletRequestErrors.notContractCall'),
+  contract_not_in_catalog: () => tr('walletRequestErrors.contract'),
+  function_not_allowed: () => tr('walletRequestErrors.function'),
+  arg_count: () => 'argumentos inesperados',
+};
+
 /** Decodifica el XDR y exige una llamada a un escrow de MicoPay de esta cuenta. */
 export function parseEscrowRequest(xdr: unknown, policy: WalletPolicy): EscrowRequestSummary {
   if (typeof xdr !== 'string' || xdr.length === 0) throw new WalletRequestRejected(tr('walletRequestErrors.emptyTx'));
@@ -163,22 +171,19 @@ export function parseEscrowRequest(xdr: unknown, policy: WalletPolicy): EscrowRe
     throw new WalletRequestRejected(tr('walletRequestErrors.singleCall'));
   }
 
+  // La misma politica que aplica `signTransactionXdr`: se rechaza aqui para que
+  // la persona nunca vea en pantalla algo que despues no se va a firmar.
   const operation = parsed.operations[0] as Operation.InvokeHostFunction;
-  if (operation.source && operation.source !== policy.account) {
-    throw new WalletRequestRejected(tr('walletRequestErrors.opOtherAccount'));
+  let checked: ReturnType<typeof assertEscrowInvocation>;
+  try {
+    checked = assertEscrowInvocation(operation, { account: policy.account, catalog: policy.catalog });
+  } catch (error) {
+    if (!(error instanceof ContractNotAllowedError)) throw error;
+    throw new WalletRequestRejected(DENIAL_DETAIL[error.code]?.() ?? error.message);
   }
-  if (operation.func.switch().name !== 'hostFunctionTypeInvokeContract') {
-    throw new WalletRequestRejected(tr('walletRequestErrors.notContractCall'));
-  }
-
-  const invocation = operation.func.invokeContract();
-  const contractId = Address.fromScAddress(invocation.contractAddress()).toString();
-  if (!policy.allowedContracts.includes(contractId)) throw new WalletRequestRejected(tr('walletRequestErrors.contract'));
-
-  const action = invocation.functionName().toString() as EscrowAction;
-  if (!(action in EXPECTED_ARGS)) throw new WalletRequestRejected(tr('walletRequestErrors.function'));
-  const args = invocation.args();
-  if (args.length !== EXPECTED_ARGS[action]) throw new WalletRequestRejected('argumentos inesperados');
+  const action: EscrowAction = checked.action;
+  const contractId = checked.entry.contract;
+  const args = operation.func.invokeContract().args();
 
   const key = scValToNative(action === 'lock' ? args[4] : args[0]);
   if (!(key instanceof Uint8Array) || key.length !== 32) {

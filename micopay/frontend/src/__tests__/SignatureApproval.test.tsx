@@ -76,7 +76,8 @@ describe('SignatureApproval Component', () => {
         'approve',
         mockXdr,
         undefined,
-        undefined
+        undefined,
+        expect.objectContaining({ type: 'payment', amount: '12.5000000', assetCode: 'XLM' }),
       );
       expect(screen.getByText('signatureApproval.approvedSuccessTitle')).toBeInTheDocument();
     });
