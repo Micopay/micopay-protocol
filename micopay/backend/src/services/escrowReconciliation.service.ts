@@ -129,13 +129,16 @@ async function setReview(trade: TradeRow, reason: ChainReviewReason, contractId:
 }
 
 async function clearReview(trade: TradeRow, contractId: string): Promise<void> {
+  // Se toma antes del UPDATE: la base en memoria devuelve la misma fila que
+  // actualiza, y el evento registraba `review_cleared: null`.
+  const cleared = trade.chain_review_reason;
   await db.execute('UPDATE trades SET chain_review_reason = NULL, chain_review_at = NULL WHERE id = $1', [trade.id]);
   await insertTradeAuditEvent({
     tradeId: trade.id,
     fromState: trade.status,
     toState: trade.status,
     actor: ACTOR,
-    metadata: { source: 'reconciliation', review_cleared: trade.chain_review_reason, contract_id: contractId },
+    metadata: { source: 'reconciliation', review_cleared: cleared, contract_id: contractId },
   });
 }
 

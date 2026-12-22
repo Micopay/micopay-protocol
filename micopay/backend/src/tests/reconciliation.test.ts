@@ -180,14 +180,32 @@ async function testFalseRefundedIsFlaggedNotRewritten() {
   console.log("  ✓ un refunded falso con la cadena en Locked se marca, no se reescribe");
 }
 
+// El ensayo de la operación desincronizada (plan de cierre del Instaward,
+// §5.7): la base dice liberada y la cadena reembolsada. La marca se guarda con
+// su evento, y cuando la fila vuelve a coincidir se limpia con el suyo.
 async function testConflictingSettlementIsFlagged() {
   const id = await fixture("completed");
   rpc.status = "Refunded";
   await reconcileEscrowTrades();
-  const r = await row(id);
+  let r = await row(id);
   strictEqual(r.status, "completed");
   strictEqual(r.chain_review_reason, "settlement_conflict");
-  console.log("  ✓ completed contra Refunded en cadena se marca, no se reescribe");
+  ok(r.chain_review_at, "la marca guarda cuándo");
+  let events = await reconciliationEvents(id);
+  strictEqual(events.length, 1);
+  strictEqual(events[0].metadata.review, "settlement_conflict");
+  strictEqual(events[0].metadata.on_chain_status, "Refunded");
+
+  rpc.status = "Released";
+  await reconcileEscrowTrades();
+  r = await row(id);
+  strictEqual(r.status, "completed", "nunca se reescribe");
+  strictEqual(r.chain_review_reason, null, "coincide otra vez: la marca se limpia");
+  strictEqual(r.chain_review_at, null);
+  events = await reconciliationEvents(id);
+  strictEqual(events.length, 2);
+  strictEqual(events[1].metadata.review_cleared, "settlement_conflict", "y la corrección queda registrada");
+  console.log("  ✓ completed contra Refunded en cadena se marca, no se reescribe, y la marca se limpia al coincidir");
 }
 
 async function testUnreadableChangesNothing() {
