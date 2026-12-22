@@ -11,6 +11,9 @@
  * - Ninguna lista mezcla redes: las operaciones de una persona son de una red,
  *   y `attention` se cuenta por red.
  * - Abrir la ficha de un agente sin `merchant_configs` no crea la fila.
+ * - T13: la ficha trae las disputas abiertas donde la persona es compradora o
+ *   vendedora (no solo las que abrió), y la identidad cuenta como verificada
+ *   solo con un nivel de Didit vigente.
  *
  * Corre con PostgreSQL real.
  *
@@ -32,7 +35,7 @@ const SUMMARY_KEYS = [
   'account', 'createdAt', 'displayName', 'id', 'kycSummary', 'legalName', 'phone',
   'phoneOnFile', 'providerStatus', 'stellarAddress', 'username',
 ].sort();
-const DETAIL_KEYS = [...SUMMARY_KEYS, 'attention', 'email', 'kyc', 'provider', 'tradeCount'].sort();
+const DETAIL_KEYS = [...SUMMARY_KEYS, 'attention', 'email', 'kyc', 'openDisputes', 'provider', 'tradeCount'].sort();
 const TRADE_KEYS = [
   'agent', 'amount', 'asset', 'chain', 'client', 'createdAt', 'flow', 'id', 'network', 'reviewReason', 'status',
 ].sort();
@@ -109,6 +112,25 @@ async function main() {
   const tFlagged = await trade(agent, client, 'public', { chain_review_reason: 'status_mismatch', chain_review_at: new Date() });
   const tDone = await trade(agent, client, 'public', { status: 'completed', completed_at: new Date() });
 
+  // T13: disputas. Abre el agente (vendedor) en testnet; abre el cliente en
+  // public, con su caso de soporte ya cerrado; una resuelta no cuenta.
+  const dispute = async (tradeId: string, opener: string, network: string, status = 'open') =>
+    (await db.getOne<{ id: string }>(
+      `INSERT INTO trade_disputes (trade_id, opener_id, reason, status, network)
+       VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [tradeId, opener, `motivo ${status} ${network}`, status, network],
+    ))!.id;
+  const dOpenTestnet = await dispute(tTestnet, agent, 'testnet');
+  const dOpenPublic = await dispute(tFlagged, client, 'public');
+  await dispute(tDone, client, 'public', 'resolved');
+  const staffId = (await db.getOne<{ id: string }>('SELECT id FROM staff_members WHERE subject = $1', [subject]))!.id;
+  await db.execute(
+    `INSERT INTO support_cases (kind, source_id, trade_id, network, status, assignee_staff_id, taken_at,
+                                closed_by_staff_id, closed_at, close_reason, close_note)
+     VALUES ('dispute', $1, $2, 'public', 'closed', $3, NOW(), $3, NOW(), 'not_applicable', 'cerrado en soporte')`,
+    [dOpenPublic, tFlagged, staffId],
+  );
+
   try {
     console.log('A5 · Personas en /api/admin\n');
 
@@ -177,6 +199,9 @@ async function main() {
     strictEqual(c.kyc.didit.status, 'approved');
     ok(c.kyc.didit.verifiedAt);
     strictEqual(c.kyc.etherfuse.status, 'approved');
+    strictEqual(c.kyc.verified, true, 'nivel 1 vigente: identidad verificada');
+    ok(c.kyc.validUntil && new Date(c.kyc.validUntil) > new Date(), 'con fecha de vencimiento futura');
+    strictEqual(typeof c.kyc.agent.requiredLevel, 'number');
     strictEqual(c.providerStatus, 'none');
     deepStrictEqual(c.provider, { available: null, pausedUntil: null, areaLabel: null, pendingRequirements: [] });
     strictEqual(c.legalName, null);
@@ -189,6 +214,62 @@ async function main() {
     strictEqual(a.phoneOnFile, true, 'tiene huella de teléfono');
     strictEqual(a.phone, null, 'pero no teléfono en claro');
     strictEqual(a.email, `agente_${RUN}@example.com`);
+
+    // T13 · disputas abiertas por operación, no por quien abrió
+    const disputesById = (list: any[]) => Object.fromEntries(list.map((d: any) => [d.id, d]));
+    const cd = disputesById(c.openDisputes);
+    deepStrictEqual(Object.keys(cd).sort(), [dOpenTestnet, dOpenPublic].sort(), 'cliente: las dos abiertas, no la resuelta');
+    deepStrictEqual(
+      Object.keys(cd[dOpenTestnet]).sort(),
+      ['id', 'network', 'openedAt', 'openedByThisPerson', 'reason', 'role', 'tradeId'],
+      'forma exacta de OpenDispute',
+    );
+    strictEqual(cd[dOpenTestnet].network, 'testnet');
+    strictEqual(cd[dOpenTestnet].role, 'buyer');
+    strictEqual(cd[dOpenTestnet].openedByThisPerson, false, 'la abrió la otra parte y aun así sale');
+    strictEqual(cd[dOpenPublic].network, 'public');
+    strictEqual(cd[dOpenPublic].openedByThisPerson, true);
+    strictEqual(cd[dOpenPublic].tradeId, tFlagged, 'su caso de soporte cerrado no la esconde');
+    const ad = disputesById(a.openDisputes);
+    deepStrictEqual(Object.keys(ad).sort(), [dOpenTestnet, dOpenPublic].sort(), 'agente: las mismas, desde el otro lado');
+    strictEqual(ad[dOpenTestnet].role, 'seller');
+    strictEqual(ad[dOpenTestnet].openedByThisPerson, true);
+    deepStrictEqual((await get(`/users/${pending}`)).json().openDisputes, [], 'una tercera persona no ve disputas ajenas');
+    console.log('  ✓ disputas abiertas de compradora y vendedora, por red; sin las resueltas; un caso cerrado no las esconde');
+
+    // T13 · identidad: solo un nivel vigente cuenta; Etherfuse no
+    strictEqual(a.kyc.verified, false, 'sin sesión de Didit no hay identidad verificada');
+    strictEqual(a.kyc.validUntil, null);
+    strictEqual(a.kyc.agent.meetsLevel, false, 'el agente no cumple el nivel exigido');
+    const efOnly = await user('solo_etherfuse', { etherfuse_kyc_status: 'approved', etherfuse_kyc_updated_at: new Date() });
+    strictEqual((await get(`/users/${efOnly}`)).json().kyc.verified, false, 'solo Etherfuse no verifica la identidad');
+    const expired = await user('vencido');
+    await db.execute(
+      `INSERT INTO kyc_didit_sessions (session_id, user_id, requested_level, status, environment, approved_at)
+       VALUES ($1, $2, 2, 'approved', $3, NOW() - INTERVAL '400 days')`,
+      [`ses-venc-${RUN}`, expired, currentDiditEnvironment()],
+    );
+    const ex = (await get(`/users/${expired}`)).json();
+    strictEqual(ex.kyc.verified, false, 'una aprobación vencida no cuenta');
+    const otherEnv = await user('otro_entorno');
+    await db.execute(
+      `INSERT INTO kyc_didit_sessions (session_id, user_id, requested_level, status, environment, approved_at)
+       VALUES ($1, $2, 2, 'approved', $3, NOW())`,
+      [`ses-otro-${RUN}`, otherEnv, currentDiditEnvironment() === 'live' ? 'sandbox' : 'live'],
+    );
+    strictEqual((await get(`/users/${otherEnv}`)).json().kyc.verified, false, 'una sesión de otro entorno no cuenta');
+    const pendingNew = await user('vigente_y_pendiente');
+    await db.execute(
+      `INSERT INTO kyc_didit_sessions (session_id, user_id, requested_level, status, environment, approved_at, created_at)
+       VALUES ($1, $2, 1, 'approved', $4, NOW() - INTERVAL '2 days', NOW() - INTERVAL '2 days'),
+              ($3, $2, 2, 'pending', $4, NULL, NOW())`,
+      [`ses-vig-${RUN}`, pendingNew, `ses-pend-${RUN}`, currentDiditEnvironment()],
+    );
+    const vp = (await get(`/users/${pendingNew}`)).json();
+    strictEqual(vp.kyc.verified, true, 'un trámite nuevo pendiente no borra el nivel vigente');
+    strictEqual(vp.kyc.didit.level, 1);
+    strictEqual(vp.kyc.didit.status, 'pending', 'el último trámite se ve aparte');
+    console.log('  ✓ identidad verificada solo con nivel de Didit vigente: sin Etherfuse, sin vencidas, sin otro entorno');
 
     const p = (await get(`/users/${pending}`)).json();
     strictEqual(p.providerStatus, 'pending');

@@ -7,7 +7,8 @@
  *
  * Solo lectura, con el login de la consola (db/consoleDb.ts). La cadena solo
  * se lee para la red de este backend: ninguna lectura cruza redes. Abrir una
- * operación deja su evento `trade.viewed` (A7) antes de entregarla.
+ * operación deja su evento `trade.viewed` (A7) antes de entregarla; abrir la
+ * lista de agentes o el mapa, `agents.viewed` y `agents.map_viewed` (T13).
  */
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { consoleDb as db, consoleWrite } from '../db/consoleDb.js';
@@ -112,6 +113,7 @@ export async function adminAgentsRoutes(app: FastifyInstance) {
     const network = parseNetwork((request.query as Record<string, string | undefined>).network);
     if (!network) return badRequest(reply, 'Red no válida.');
     const points = await mapFor(network);
+    await consoleWrite((tx) => recordActivity(tx, request.staff!, { action: 'agents.viewed', network }));
     // Pocos agentes: una sola página. Sin coordenadas, que son del mapa.
     return { items: points.map(({ lat: _lat, lng: _lng, ...agent }) => agent), nextCursor: null };
   });
@@ -119,7 +121,10 @@ export async function adminAgentsRoutes(app: FastifyInstance) {
   app.get('/agents/map', async (request, reply) => {
     const network = parseNetwork((request.query as Record<string, string | undefined>).network);
     if (!network) return badRequest(reply, 'Red no válida.');
-    return mapFor(network);
+    const points = await mapFor(network);
+    // Un evento por apertura, sin coordenadas ni zona.
+    await consoleWrite((tx) => recordActivity(tx, request.staff!, { action: 'agents.map_viewed', network }));
+    return points;
   });
 
   app.get('/agents/:id/readiness', async (request, reply) => {

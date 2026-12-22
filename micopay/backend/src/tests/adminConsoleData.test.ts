@@ -5,6 +5,7 @@
  * - Pasan por la autenticación de Access: sin identidad, 401.
  * - Parámetros malos → 400 con `{ message }`; operación o agente inexistente → 404.
  * - Una operación se abre con la red de su fila, sin que la consola la mande.
+ * - Abrir la lista de agentes o el mapa deja un evento con su red y sin datos.
  *
  * Corre con PostgreSQL real. Sin MOCK_STELLAR no se usa: el agente de prueba
  * no tiene dirección, así que no se consulta Horizon por él.
@@ -101,6 +102,22 @@ async function main() {
     ok(['ready', 'blocked', 'unverifiable'].includes(readiness.json().verdict));
     strictEqual((await get(`/agents/${client}/readiness?network=testnet`)).statusCode, 404, 'quien no es agente');
     console.log('   ✓ agentes\n');
+
+    console.log('6. Abrir agentes y mapa queda en la actividad (T13)');
+    const activity = await db.getMany<{ action: string; network: string | null; entity_type: string | null; detail: Record<string, unknown> }>(
+      `SELECT a.action, a.network, a.entity_type, a.detail
+         FROM staff_activity a JOIN staff_members s ON s.id = a.staff_id
+        WHERE s.subject = $1 AND a.action LIKE 'agents.%'
+        ORDER BY a.created_at`,
+      [subject],
+    );
+    deepStrictEqual(activity.map((a) => [a.action, a.network]), [['agents.viewed', 'testnet'], ['agents.map_viewed', 'testnet']],
+      'un evento por apertura, con su red; los 400 no cuentan');
+    for (const a of activity) {
+      strictEqual(a.entity_type, null);
+      deepStrictEqual(a.detail, {}, 'sin coordenadas, zona ni texto');
+    }
+    console.log('   ✓ actividad\n');
 
     console.log('🎉 Rutas de datos de la consola OK');
   } finally {
