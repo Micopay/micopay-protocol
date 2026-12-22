@@ -363,7 +363,9 @@ async function main(): Promise<void> {
     for (const [network, id] of [['public', T.pub], ['testnet', T.test], ['unverified', T.unv]] as const) {
       const page = await listTrades(reader, { network, filter: 'all', cursor: null });
       ok(page.items.some((t: any) => t.id === id), `la consola lista ${network}`);
-      strictEqual((await getTradeDetail(reader, id, network, {}))?.id, id, `y abre el detalle de ${network}`);
+      // Con contrato, el detalle también lee escrow_events (T15).
+      const deps = network === 'unverified' ? {} : { legacyContract: () => `C${'X'.repeat(55)}` };
+      strictEqual((await getTradeDetail(reader, id, network, deps))?.id, id, `y abre el detalle de ${network}`);
     }
     await consola.query(AGENT_MAP_SQL, agentMapParams());
     // Personas (adminConsoleUsers.ts): la ficha, la búsqueda y el teléfono, sin leer la huella.
@@ -378,6 +380,7 @@ async function main(): Promise<void> {
                                           VALUES ($1, 'testnet', 'a', 'b', 'consola')`, [T.test])), '42501');
     strictEqual(await code(consola.query('SELECT phone_hash FROM users')), '42501', 'sin columnas sensibles');
     strictEqual(await code(consola.query('SELECT 1 FROM trade_messages')), '42501', 'sin mensajes');
+    strictEqual(await code(consola.query('SELECT payload FROM escrow_events')), '42501', 'sin el payload de los eventos');
     // Escrituras de la consola (A6, A7, A10): solo notas, actividad y casos.
     const writer = pool('micopay_console_writer');
     const staffId = (await withClient(urlFor('micopay_migrator'), (c) => c.query(

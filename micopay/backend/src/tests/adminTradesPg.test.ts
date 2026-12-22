@@ -6,6 +6,7 @@
  * - `open` y `attention` (revision de la conciliacion o reclamo abierto).
  * - Paginacion por cursor sin huecos ni repetidos.
  * - Detalle: transacciones, causa del reembolso, RPC caido = no verificable.
+ * - T15: hashes de escrow_events sin adivinar (contradicción, ambigüedad, falta).
  *
  *   docker run -d --name mp-pg -e POSTGRES_PASSWORD=x -p 55432:5432 postgres:16-alpine
  *   ADMIN_DATABASE_URL=postgres://postgres:x@localhost:55432/postgres npm run test:admin-trades-pg
@@ -171,6 +172,7 @@ async function main(): Promise<void> {
       strictEqual(down?.timeoutLedger, 1000);
       strictEqual(down?.id, pLocked);
 
+
       // Sin red: se lista y se abre como unverified, nunca como public o testnet.
       strictEqual((await getTradeDetail(db, noNet, 'unverified'))?.id, noNet);
       strictEqual((await getTradeDetail(db, noNet, 'testnet')), null);
@@ -206,6 +208,102 @@ async function main(): Promise<void> {
       // Solo lectura: nada cambio.
       const after = await c.query(`SELECT count(*)::int AS n FROM trades WHERE chain_checked_at IS NOT NULL`);
       strictEqual(after.rows[0].n, 3);
+
+      // T15: hashes desde escrow_events, con la identidad del listener
+      // (red, contrato, contract_trade_id) y sin adivinar.
+      const C1 = `C${'1'.repeat(55)}`;
+      const C2 = `C${'2'.repeat(55)}`;
+      const h = (ch: string) => ch.repeat(64);
+      let ev = 0;
+      const event = async (o: { network?: string; contract?: string; type: string; ctid: string; tradeId: string | null; hash: string; ledger: number }) => {
+        ev += 1;
+        await c.query(
+          `INSERT INTO escrow_events (network, contract_id, event_id, type, contract_trade_id, trade_id, ledger, tx_hash)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [o.network ?? 'public', o.contract ?? C1, `ev-${RUN}-${ev}`, o.type, o.ctid, o.tradeId, o.ledger, o.hash],
+        );
+      };
+      const ctid = (i: number) => i.toString(16).padStart(64, 'c');
+      const withEvents = (i: number, status: string, extra: Record<string, unknown> = {}) =>
+        trade({ network: 'public', client: ana, status, extra: { escrow_contract_id: C1, contract_trade_id: ctid(i), ...extra } });
+      const txsOf = async (id: string, deps = {}) => {
+        const d = await getTradeDetail(db, id, 'public', deps);
+        return { txs: d!.txs, gaps: d!.txGaps };
+      };
+
+      // El evento llega antes que la fila: el hash sale del evento, con su ledger y sin hora inventada.
+      const eFirst = await withEvents(101, 'locked');
+      await event({ type: 'locked', ctid: ctid(101), tradeId: eFirst, hash: h('1'), ledger: 500 });
+      deepStrictEqual(await txsOf(eFirst), { txs: [{ kind: 'lock', hash: h('1'), at: null, ledger: 500, source: 'event' }], gaps: [] });
+
+      // La petición HTTP llega antes que el evento: el hash de la fila, sin ledger.
+      const httpFirst = await withEvents(102, 'locked', { lock_tx_hash: h('2'), locked_at: '2026-12-05T00:00:00Z' });
+      deepStrictEqual(await txsOf(httpFirst), { txs: [{ kind: 'lock', hash: h('2'), at: '2026-12-05T00:00:00.000Z', ledger: null, source: 'db' }], gaps: [] });
+
+      // Las dos fuentes, con el evento duplicado y otro igual en otro contrato y en otra red.
+      const both = await withEvents(103, 'completed', {
+        lock_tx_hash: h('3'), locked_at: '2026-12-05T00:00:00Z', release_tx_hash: h('4'), completed_at: '2026-12-05T01:00:00Z',
+      });
+      await event({ type: 'locked', ctid: ctid(103), tradeId: both, hash: h('3'), ledger: 600 });
+      await event({ type: 'locked', ctid: ctid(103), tradeId: null, hash: h('3'), ledger: 600 }); // duplicado, sin operación
+      await event({ type: 'released', ctid: ctid(103), tradeId: null, hash: h('4'), ledger: 610 }); // sin operación: se usa
+      await event({ type: 'released', contract: C2, ctid: ctid(103), tradeId: null, hash: h('9'), ledger: 611 }); // otro contrato
+      await event({ type: 'released', network: 'testnet', ctid: ctid(103), tradeId: null, hash: h('8'), ledger: 612 }); // otra red
+      deepStrictEqual(await txsOf(both), {
+        txs: [
+          { kind: 'lock', hash: h('3'), at: '2026-12-05T00:00:00.000Z', ledger: 600, source: 'both' },
+          { kind: 'release', hash: h('4'), at: '2026-12-05T01:00:00.000Z', ledger: 610, source: 'both' },
+        ],
+        gaps: [],
+      }, 'duplicados en uno; otro contrato y otra red no cuentan');
+
+      // Hash contradictorio: no se elige ninguno y se dice.
+      const contra = await withEvents(104, 'completed', { lock_tx_hash: h('5'), release_tx_hash: h('6'), completed_at: '2026-12-05T02:00:00Z' });
+      await event({ type: 'released', ctid: ctid(104), tradeId: contra, hash: h('7'), ledger: 700 });
+      const dContra = await txsOf(contra);
+      deepStrictEqual(dContra.txs.map((t) => t.kind), ['lock']);
+      deepStrictEqual(dContra.gaps, [{ kind: 'release', reason: 'conflict' }]);
+
+      // Ningún evento ni hash: falta, no se inventa.
+      const none = await withEvents(105, 'completed');
+      deepStrictEqual(await txsOf(none), { txs: [], gaps: [{ kind: 'lock', reason: 'missing' }, { kind: 'release', reason: 'missing' }] });
+
+      // Negativa: el contrato dice `declined`; la auditoría lo llamó reembolso. No se vuelve reembolso.
+      const decl = await withEvents(106, 'refunded', { lock_tx_hash: h('a') });
+      await c.query(
+        `INSERT INTO audit_log (trade_id, network, from_state, to_state, actor, metadata) VALUES ($1, 'public', 'locked', 'refunded', 'system', $2)`,
+        [decl, JSON.stringify({ source: 'route', refund_tx_hash: h('b') })],
+      );
+      await event({ type: 'declined', ctid: ctid(106), tradeId: decl, hash: h('b'), ledger: 800 });
+      const dDecl = await txsOf(decl);
+      deepStrictEqual(dDecl.txs.map((t) => [t.kind, t.source]), [['lock', 'db'], ['decline', 'both']]);
+      deepStrictEqual(dDecl.gaps, []);
+
+      // Evento asignado a otra operación: ambiguo, sin hash.
+      const assigned = await withEvents(107, 'locked');
+      await event({ type: 'locked', ctid: ctid(107), tradeId: pLocked, hash: h('c'), ledger: 900 });
+      deepStrictEqual(await txsOf(assigned), { txs: [], gaps: [{ kind: 'lock', reason: 'ambiguous' }] });
+
+      // Otra fila con el mismo contrato e id de contrato: ninguna se queda con los eventos.
+      const twinA = await withEvents(108, 'locked');
+      await trade({ network: 'public', client: ana, status: 'locked', extra: { escrow_contract_id: C1, contract_trade_id: ctid(108) } });
+      await event({ type: 'locked', ctid: ctid(108), tradeId: null, hash: h('d'), ledger: 950 });
+      deepStrictEqual(await txsOf(twinA), { txs: [], gaps: [{ kind: 'lock', reason: 'ambiguous' }] });
+      // La misma pareja en otro contrato no es ambigua.
+      const twinOther = await trade({ network: 'public', client: ana, status: 'locked', extra: { escrow_contract_id: C2, contract_trade_id: ctid(101) } });
+      deepStrictEqual((await txsOf(twinOther)).gaps, [{ kind: 'lock', reason: 'missing' }]);
+      deepStrictEqual((await txsOf(eFirst)).txs.map((t) => t.hash), [h('1')]);
+
+      // Fila legacy sin contrato: sin la configuración de su red no busca eventos; con ella, sí.
+      const legacy = await trade({ network: 'public', client: ana, status: 'locked', extra: { contract_trade_id: ctid(109) } });
+      await event({ type: 'locked', ctid: ctid(109), tradeId: legacy, hash: h('e'), ledger: 990 });
+      deepStrictEqual((await txsOf(legacy)).gaps, [{ kind: 'lock', reason: 'missing' }]);
+      deepStrictEqual((await txsOf(legacy, { legacyContract: () => C1 })).txs.map((t) => t.hash), [h('e')]);
+
+      // RPC caído: el estado queda no verificable y los hashes siguen (fuentes independientes).
+      const rpcDown = await getTradeDetail(db, both, 'public', { readChain: async () => { throw new Error('RPC caido'); } });
+      strictEqual(rpcDown?.chain.source, 'unknown');
+      deepStrictEqual(rpcDown?.txs.map((t) => t.source), ['both', 'both']);
     });
     console.log('✅ operaciones de la consola contra PostgreSQL real');
   } finally {

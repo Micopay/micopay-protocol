@@ -75,9 +75,17 @@ export async function adminTradesRoutes(app: FastifyInstance) {
     if (!row) return reply.status(404).send({ message: 'No existe.' });
     const network: AdminNetwork | 'unverified' =
       row.network === 'public' || row.network === 'testnet' ? row.network : 'unverified';
-    const own = network === backendNetwork() && !config.mockStellar;
+    const sameNetwork = network === backendNetwork();
+    const own = sameNetwork && !config.mockStellar;
+    // El contrato de una fila legacy sale de la configuración de esta red; de la otra no se sabe.
+    const legacyContract = sameNetwork
+      ? (t: { escrow_contract_id: string | null; asset_code: string | null }) => {
+        try { return escrowContractForTrade(t); } catch { return null; }
+      }
+      : undefined;
 
     const detail = await getTradeDetail(db, id, network, own ? {
+      legacyContract,
       capabilities: (t) => {
         const contract = escrowContractForTrade(t);
         return {
@@ -89,7 +97,7 @@ export async function adminTradesRoutes(app: FastifyInstance) {
         contractId: escrowContractForTrade(t),
         tradeIdBytes: Buffer.from(contractTradeIdFor(t.secret_hash), 'hex'),
       })).trade,
-    } : {});
+    } : { legacyContract });
     if (!detail) return reply.status(404).send({ message: 'No existe.' });
     await consoleWrite((tx) =>
       recordActivity(tx, request.staff!, {
