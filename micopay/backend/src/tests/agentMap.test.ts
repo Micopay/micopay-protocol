@@ -10,7 +10,8 @@ const USDC = { code: 'USDC', issuer: ISSUER };
 const row = (over: Partial<AgentMapRow>): AgentMapRow => ({
   user_id: 'u1', username: 'ana', stellar_address: 'GANA', provider_status: 'active',
   merchant_available: true, is_suspended: false, is_banned: false, deleted_at: null,
-  area_label: 'Roma Norte', latitude: '19.4194567', longitude: '-99.1623449', ...over,
+  area_label: 'Roma Norte', latitude: '19.4194567', longitude: '-99.1623449',
+  kyc_provider: 'didit', effective_kyc_level: 1, terms_confirmed_at: '2026-11-01T00:00:00Z', ...over,
 });
 
 const funded = {
@@ -34,6 +35,8 @@ function testSqlReadsConfigDirectly() {
   ok(/LEFT JOIN merchant_configs/.test(AGENT_MAP_SQL), 'Agents without a config row still appear');
   ok(/provider_status <> 'not_enrolled'/.test(AGENT_MAP_SQL));
   ok(!/\b(INSERT|UPDATE|DELETE)\b/i.test(AGENT_MAP_SQL), 'Read only');
+  ok(/kyc_didit_sessions/.test(AGENT_MAP_SQL) && /terms_confirmed_at/.test(AGENT_MAP_SQL),
+    'Enrollment comes in the same query, not one read per agent');
   console.log('  ✓ consulta de solo lectura, sin crear filas');
 }
 
@@ -44,11 +47,20 @@ async function testPoints() {
     row({ user_id: 'u3', username: 'caro', is_banned: true }),
     row({ user_id: 'u4', username: 'dani', stellar_address: 'GDOWN' }),
     row({ user_id: 'u5', username: 'eli', latitude: '19.4', longitude: null }),
+    row({ user_id: 'u6', username: 'fer', effective_kyc_level: 0 }),
+    row({ user_id: 'u7', username: 'gaby', merchant_available: false }),
   ];
+  let queries = 0;
   const seen: string[] = [];
   const points = await listAgentMap({
     network: 'testnet', asset: USDC, concurrency: 2,
-    query: async (sql) => { strictEqual(sql, AGENT_MAP_SQL); return rows; },
+    query: async (sql, params) => {
+      queries++;
+      strictEqual(sql, AGENT_MAP_SQL);
+      strictEqual(params.length, 2, 'Didit environment and expiry');
+      strictEqual(params[0], 'sandbox');
+      return rows;
+    },
     readHorizon: async (network, address) => {
       strictEqual(network, 'testnet', 'Never crosses networks');
       seen.push(address);
@@ -57,8 +69,9 @@ async function testPoints() {
     now: () => new Date('2026-12-04T12:00:00Z'),
   });
 
-  strictEqual(points.length, 5);
-  deepStrictEqual(points.map((p) => p.username), ['ana', 'beto', 'caro', 'dani', 'eli'], 'Order kept');
+  strictEqual(points.length, 7);
+  strictEqual(queries, 1, 'One query for the whole map');
+  deepStrictEqual(points.map((p) => p.username), ['ana', 'beto', 'caro', 'dani', 'eli', 'fer', 'gaby'], 'Order kept');
   deepStrictEqual(points[0], {
     userId: 'u1', username: 'ana', displayName: null, areaLabel: 'Roma Norte', available: true,
     account: { deleted: false, suspended: false, banned: false },
@@ -71,7 +84,12 @@ async function testPoints() {
   strictEqual(points[3].verdict, 'unverifiable', 'Horizon down → unverifiable');
   strictEqual(points[4].lat, null, 'Half a location is no location');
   strictEqual(points[4].lng, null);
-  strictEqual(seen.length, 5);
+  strictEqual(points[1].headline, 'Alta incompleta', 'No location → enrollment incomplete');
+  strictEqual(points[5].verdict, 'blocked', 'Expired KYC is never ready (T14)');
+  strictEqual(points[5].headline, 'Identidad sin verificar o vencida');
+  strictEqual(points[6].verdict, 'ready', 'Paused: the wallet can be ready…');
+  strictEqual(points[6].available, false, '…while not taking operations');
+  strictEqual(seen.length, 7);
   console.log('  ✓ puntos con veredicto, disponibilidad y ubicación');
 }
 

@@ -17,6 +17,8 @@ import db, { pool } from '../db/schema.js';
 import { addStaffMember } from '../services/staff.service.js';
 import { AccessTokenError } from '../lib/cfAccess.js';
 import { adminConsoleRoutes, ACCESS_HEADER } from '../routes/adminConsole.js';
+import { getEffectiveKycLevel } from '../services/kyc-gate.service.js';
+import { currentDiditEnvironment } from '../services/didit.service.js';
 
 const ISSUER = 'https://micopay-test.cloudflareaccess.com';
 const RUN = Date.now().toString(36);
@@ -118,6 +120,30 @@ async function main() {
       deepStrictEqual(a.detail, {}, 'sin coordenadas, zona ni texto');
     }
     console.log('   ✓ actividad\n');
+
+    console.log('7. El veredicto lee el KYC vigente como getEffectiveKycLevel (T14)');
+    const kycCheck = async (id: string) =>
+      (await get(`/agents/${id}/readiness?network=testnet`)).json().checks.find((c: any) => c.key === 'kyc');
+    const session = (user: string, env: string, daysAgo: number) => db.execute(
+      `INSERT INTO kyc_didit_sessions (session_id, user_id, requested_level, status, environment, approved_at)
+       VALUES ($1, $2, 1, 'approved', $3, NOW() - ($4 || ' days')::interval)`,
+      [`t14-${randomUUID()}`, user, env, String(daysAgo)],
+    );
+    const other = currentDiditEnvironment() === 'live' ? 'sandbox' : 'live';
+    const agent2 = (await db.getOne<{ id: string }>(
+      `INSERT INTO users (username, provider_status) VALUES ($1, 'active') RETURNING id`, [`agente2_${RUN}`],
+    ))!.id;
+    strictEqual((await kycCheck(agent)).ok, false, 'sin sesiones');
+    await session(agent2, currentDiditEnvironment(), 400); // vencida
+    await session(agent2, other, 1); // de otro entorno
+    strictEqual((await kycCheck(agent2)).ok, false, 'vencida o de otro entorno no cuenta');
+    strictEqual(await getEffectiveKycLevel(agent2), 0);
+    await session(agent, currentDiditEnvironment(), 10);
+    strictEqual((await kycCheck(agent)).ok, true, 'aprobada y vigente');
+    strictEqual(await getEffectiveKycLevel(agent), 1);
+    const listed = (await get('/agents?network=testnet')).json().items;
+    strictEqual(listed.find((a: any) => a.userId === agent2).headline, 'Identidad sin verificar o vencida', 'la lista usa la misma regla');
+    console.log('   ✓ KYC vigente\n');
 
     console.log('🎉 Rutas de datos de la consola OK');
   } finally {

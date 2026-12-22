@@ -21,7 +21,7 @@ import {
   type AdminNetwork,
   type TradeFilter,
 } from '../services/adminTrades.service.js';
-import { listAgentMap, AGENT_MAP_SQL, type AgentMapRow } from '../services/agentMap.service.js';
+import { listAgentMap, agentAccountState, agentMapParams, AGENT_MAP_SQL, type AgentMapRow } from '../services/agentMap.service.js';
 import { evaluateAgentReadiness, readHorizonAccount } from '../services/agentReadiness.service.js';
 import { readEscrowTrade } from '../services/stellar.service.js';
 import { escrowContractForTrade } from '../services/escrowContract.js';
@@ -106,7 +106,7 @@ export async function adminAgentsRoutes(app: FastifyInstance) {
   const mapFor = (network: AdminNetwork) => listAgentMap({
     network,
     asset: agentAsset(network),
-    query: (sql) => db.getMany<AgentMapRow>(sql),
+    query: (sql, params) => db.getMany<AgentMapRow>(sql, params),
   });
 
   app.get('/agents', async (request, reply) => {
@@ -133,20 +133,15 @@ export async function adminAgentsRoutes(app: FastifyInstance) {
     if (!network) return badRequest(reply, 'Red no válida.');
     if (!UUID.test(id)) return reply.status(404).send({ message: 'No existe.' });
 
-    const sql = AGENT_MAP_SQL.replace('ORDER BY u.username ASC', 'AND u.id = $1');
-    const agent = await db.getOne<AgentMapRow>(sql, [id]);
+    const sql = AGENT_MAP_SQL.replace('ORDER BY u.username ASC', 'AND u.id = $3');
+    const agent = await db.getOne<AgentMapRow>(sql, [...agentMapParams(), id]);
     if (!agent) return reply.status(404).send({ message: 'No existe.' });
 
     const horizon = agent.stellar_address ? await readHorizonAccount(network, agent.stellar_address) : null;
     return evaluateAgentReadiness({
       network,
       asset: agentAsset(network),
-      account: {
-        deleted: agent.deleted_at !== null,
-        suspended: !!agent.is_suspended,
-        banned: !!agent.is_banned,
-        providerStatus: agent.provider_status,
-      },
+      account: agentAccountState(agent),
       horizon,
       checkedAt: new Date(),
     });

@@ -358,14 +358,14 @@ async function main(): Promise<void> {
       getMany: async (text: string, params?: any[]) => (await consola.query(text, params)).rows,
     };
     const { listTrades, getTradeDetail } = await import('../services/adminTrades.service.js');
-    const { AGENT_MAP_SQL } = await import('../services/agentMap.service.js');
+    const { AGENT_MAP_SQL, agentMapParams } = await import('../services/agentMap.service.js');
     // Las consultas de las rutas (adminConsoleData.ts), tal cual.
     for (const [network, id] of [['public', T.pub], ['testnet', T.test], ['unverified', T.unv]] as const) {
       const page = await listTrades(reader, { network, filter: 'all', cursor: null });
       ok(page.items.some((t: any) => t.id === id), `la consola lista ${network}`);
       strictEqual((await getTradeDetail(reader, id, network, {}))?.id, id, `y abre el detalle de ${network}`);
     }
-    await consola.query(AGENT_MAP_SQL);
+    await consola.query(AGENT_MAP_SQL, agentMapParams());
     // Personas (adminConsoleUsers.ts): la ficha, la búsqueda y el teléfono, sin leer la huella.
     const { getUserDetail, search: searchPeople } = await import('../services/adminUsers.service.js');
     strictEqual((await getUserDetail(reader, buyer))?.id, buyer, 'la consola abre la ficha');
