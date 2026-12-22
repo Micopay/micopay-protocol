@@ -87,7 +87,8 @@ async function testOverviewAnalytics() {
     sellerId: merchant2,
     buyerId: buyer,
     amountMxn: 100,
-    status: "disputed",
+    // Fuera del rango pedido: no cuenta. (`disputed` no es un estado que la base acepte.)
+    status: "pending",
     createdAt: "2026-07-02T10:00:00.000Z",
     completedAt: null,
   });
