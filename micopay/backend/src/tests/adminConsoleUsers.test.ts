@@ -156,6 +156,7 @@ async function main() {
     deepStrictEqual(byTrade.trades.map((t: any) => t.id), [tFlagged], 'por ID exacto de operación');
     deepStrictEqual(Object.keys(byTrade.trades[0]).sort(), TRADE_KEYS, 'forma exacta de TradeSummary');
     strictEqual(byTrade.trades[0].network, 'public', 'la operación dice su red');
+    deepStrictEqual((await get(`/search?q=${tTestnet}`)).json().trades, [], 'una operación de testnet no existe en la consola de mainnet (T7)');
 
     const wildcard = (await get('/search?q=%25')).json();
     ok(!wildcard.users.some((u: any) => u.id === client), 'un % no busca todo');
@@ -291,34 +292,36 @@ async function main() {
     console.log('  ✓ ficha: forma exacta, atención por red, KYC, agente, alta pendiente sin crear filas, cuenta borrada, 404');
 
     // ── Operaciones de una persona, por red ──────────────────────────────
-    const testnet = (await get(`/users/${client}/trades?network=testnet`)).json();
-    deepStrictEqual(testnet.items.map((t: any) => t.id), [tTestnet]);
+    // T7: este proceso es de mainnet; testnet no se pide aquí.
+    strictEqual((await get(`/users/${client}/trades?network=testnet`)).statusCode, 400, 'otra red → 400');
     const pub = (await get(`/users/${client}/trades`)).json();
-    deepStrictEqual(pub.items.map((t: any) => t.id).sort(), [tFlagged, tDone].sort(), 'sin red = public');
+    deepStrictEqual(pub.items.map((t: any) => t.id).sort(), [tFlagged, tDone].sort(), 'sin red = la del proceso');
+    deepStrictEqual((await get(`/users/${client}/trades?network=public`)).json().items.length, 2);
     ok(pub.items.every((t: any) => t.network === 'public'), 'una lista, una red');
     deepStrictEqual((await get(`/users/${client}/trades?filter=attention`)).json().items.map((t: any) => t.id), [tFlagged]);
     deepStrictEqual((await get(`/users/${client}/trades?filter=open`)).json().items.map((t: any) => t.id), [tFlagged]);
 
     const busy = await user('ocupado');
-    for (let i = 0; i < 55; i++) await trade(agent, busy, i % 5 === 0 ? 'public' : 'testnet');
-    const b1 = (await get(`/users/${busy}/trades?network=testnet`)).json();
-    strictEqual(b1.items.length, 44, '44 de testnet caben en una página');
+    for (let i = 0; i < 55; i++) await trade(agent, busy, i % 5 === 0 ? 'testnet' : 'public');
+    const b1 = (await get(`/users/${busy}/trades`)).json();
+    strictEqual(b1.items.length, 44, '44 de public caben en una página');
     strictEqual(b1.nextCursor, null);
-    ok(b1.items.every((t: any) => t.network === 'testnet'), 'ninguna de public se cuela');
-    for (let i = 0; i < 10; i++) await trade(agent, busy, 'testnet');
-    const c1 = (await get(`/users/${busy}/trades?network=testnet`)).json();
+    ok(b1.items.every((t: any) => t.network === 'public'), 'ninguna de testnet se cuela');
+    for (let i = 0; i < 10; i++) await trade(agent, busy, 'public');
+    const c1 = (await get(`/users/${busy}/trades`)).json();
     strictEqual(c1.items.length, 50);
-    const c2 = (await get(`/users/${busy}/trades?network=testnet&cursor=${encodeURIComponent(c1.nextCursor)}`)).json();
+    const c2 = (await get(`/users/${busy}/trades?cursor=${encodeURIComponent(c1.nextCursor)}`)).json();
     strictEqual(c2.items.length, 4);
     strictEqual(new Set([...c1.items, ...c2.items].map((t: any) => t.id)).size, 54);
-    ok([...c1.items, ...c2.items].every((t: any) => t.network === 'testnet'));
+    ok([...c1.items, ...c2.items].every((t: any) => t.network === 'public'));
 
     for (const url of [`/users/${client}/trades?network=marte`, `/users/${client}/trades?network=unverified`,
+      `/users/${client}/trades?network=`, `/users/${client}/trades?network=public&network=public`,
       `/users/${client}/trades?filter=todo`, `/users/${client}/trades?cursor=basura`]) {
       strictEqual((await get(url)).statusCode, 400, url);
     }
     strictEqual((await get(`/users/${randomUUID()}/trades`)).statusCode, 404);
-    console.log('  ✓ operaciones por red: filtros all/open/attention, 50 + 4 sin repetidos, nunca se mezcla public');
+    console.log('  ✓ operaciones de la red del proceso: filtros all/open/attention, 50 + 4 sin repetidos; otra red, vacía o repetida → 400');
 
     console.log('\nAll A5 admin users tests passed.\n');
   } finally {

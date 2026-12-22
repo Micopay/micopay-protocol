@@ -130,8 +130,9 @@ async function main() {
       name: activo.name,
       email: activo.email,
       permissions: ['read', 'notes'],
+      network: 'testnet', // la del proceso (STELLAR_NETWORK sin poner = TESTNET)
     });
-    console.log('  ✓ operador activo con JWT válido → 200 con Me');
+    console.log('  ✓ operador activo con JWT válido → 200 con Me y la red del proceso');
   }
 
   // ── 401 ─────────────────────────────────────────────────────────────────

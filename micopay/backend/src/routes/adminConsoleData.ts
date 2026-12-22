@@ -5,8 +5,9 @@
  * heredan la autenticación de Access, `no-store` y el manejador de errores.
  * Cada línea tiene su propio plugin para no editar todos el mismo archivo.
  *
- * Solo lectura, con el login de la consola (db/consoleDb.ts). La cadena solo
- * se lee para la red de este backend: ninguna lectura cruza redes. Abrir una
+ * Solo lectura, con el login de la consola (db/consoleDb.ts). La red es la de
+ * este proceso (consoleNetwork.ts, T7): pedir otra da 400 y una operación de
+ * otra red no existe aquí. Abrir una
  * operación deja su evento `trade.viewed` (A7) antes de entregarla; abrir la
  * lista de agentes o el mapa, `agents.viewed` y `agents.map_viewed` (T13).
  */
@@ -26,18 +27,14 @@ import { evaluateAgentReadiness, readHorizonAccount } from '../services/agentRea
 import { readEscrowTrade } from '../services/stellar.service.js';
 import { escrowContractForTrade } from '../services/escrowContract.js';
 import { contractTradeIdFor } from '../services/lockAttempt.service.js';
+import { processNetwork, resolveNetwork, resolveOwnNetwork, servesRow } from './consoleNetwork.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FILTERS: readonly TradeFilter[] = ['all', 'open', 'attention'];
 
-/** Red de este backend, en el vocabulario de la consola. */
-export function backendNetwork(): AdminNetwork {
-  return config.stellarNetwork.toUpperCase() === 'PUBLIC' ? 'public' : 'testnet';
-}
-
-/** Activo con el que se juzga a un agente: el del escrow en la red del backend; XLM en la otra. */
+/** Activo con el que se juzga a un agente: el del escrow de este backend. */
 function agentAsset(network: AdminNetwork): { code: string; issuer: string | null } {
-  if (network !== backendNetwork()) return { code: 'XLM', issuer: null };
+  if (network !== processNetwork()) return { code: 'XLM', issuer: null };
   const code = config.escrowAsset.trim().toUpperCase();
   return code === 'XLM' ? { code, issuer: null } : { code, issuer: config.escrowAssetIssuers[code] ?? null };
 }
@@ -46,15 +43,10 @@ function badRequest(reply: FastifyReply, message: string) {
   return reply.status(400).send({ message });
 }
 
-function parseNetwork(raw: unknown): AdminNetwork | null {
-  if (raw === undefined || raw === '') return 'public';
-  return raw === 'public' || raw === 'testnet' ? raw : null;
-}
-
 export async function adminTradesRoutes(app: FastifyInstance) {
   app.get('/trades', async (request, reply) => {
     const q = request.query as Record<string, string | undefined>;
-    const network = q.network === 'unverified' ? 'unverified' : parseNetwork(q.network);
+    const network = resolveNetwork(q.network, { unverified: true });
     if (!network) return badRequest(reply, 'Red no válida.');
     const filter = (q.filter ?? 'all') as TradeFilter;
     if (!FILTERS.includes(filter)) return badRequest(reply, 'Filtro no válido.');
@@ -70,12 +62,13 @@ export async function adminTradesRoutes(app: FastifyInstance) {
     const { id } = request.params as { id: string };
     if (!UUID.test(id)) return reply.status(404).send({ message: 'No existe.' });
 
-    // La consola abre una operación sin saber su red: se toma la de la fila.
+    // La consola abre una operación sin saber su red: se toma la de la fila,
+    // y una de otra red no existe para este backend.
     const row = await db.getOne<{ network: string | null }>('SELECT network FROM trades WHERE id = $1', [id]);
-    if (!row) return reply.status(404).send({ message: 'No existe.' });
+    if (!row || !servesRow(row.network)) return reply.status(404).send({ message: 'No existe.' });
     const network: AdminNetwork | 'unverified' =
       row.network === 'public' || row.network === 'testnet' ? row.network : 'unverified';
-    const sameNetwork = network === backendNetwork();
+    const sameNetwork = network === processNetwork();
     const own = sameNetwork && !config.mockStellar;
     // El contrato de una fila legacy sale de la configuración de esta red; de la otra no se sabe.
     const legacyContract = sameNetwork
@@ -118,7 +111,7 @@ export async function adminAgentsRoutes(app: FastifyInstance) {
   });
 
   app.get('/agents', async (request, reply) => {
-    const network = parseNetwork((request.query as Record<string, string | undefined>).network);
+    const network = resolveOwnNetwork((request.query as Record<string, string | undefined>).network);
     if (!network) return badRequest(reply, 'Red no válida.');
     const points = await mapFor(network);
     await consoleWrite((tx) => recordActivity(tx, request.staff!, { action: 'agents.viewed', network }));
@@ -127,7 +120,7 @@ export async function adminAgentsRoutes(app: FastifyInstance) {
   });
 
   app.get('/agents/map', async (request, reply) => {
-    const network = parseNetwork((request.query as Record<string, string | undefined>).network);
+    const network = resolveOwnNetwork((request.query as Record<string, string | undefined>).network);
     if (!network) return badRequest(reply, 'Red no válida.');
     const points = await mapFor(network);
     // Un evento por apertura, sin coordenadas ni zona.
@@ -137,7 +130,7 @@ export async function adminAgentsRoutes(app: FastifyInstance) {
 
   app.get('/agents/:id/readiness', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const network = parseNetwork((request.query as Record<string, string | undefined>).network);
+    const network = resolveOwnNetwork((request.query as Record<string, string | undefined>).network);
     if (!network) return badRequest(reply, 'Red no válida.');
     if (!UUID.test(id)) return reply.status(404).send({ message: 'No existe.' });
 

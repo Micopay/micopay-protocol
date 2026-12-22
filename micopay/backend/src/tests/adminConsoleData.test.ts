@@ -65,11 +65,14 @@ async function main() {
     strictEqual(list.headers['cache-control'], 'no-store');
     const page = list.json();
     ok(page.items.some((t: any) => t.id === tradeId), 'la operación de testnet aparece en testnet');
-    ok(!(await get('/trades?network=public')).json().items.some((t: any) => t.id === tradeId), 'y no en public');
+    ok((await get('/trades')).json().items.some((t: any) => t.id === tradeId), 'sin red = la del proceso (testnet)');
     console.log('   ✓ 200\n');
 
     console.log('3. Parámetros malos → 400 con mensaje');
-    for (const url of ['/trades?network=marte', '/trades?filter=todo', '/trades?cursor=basura', '/agents?network=marte', '/agents/map?network=x']) {
+    // T7: la red es la del proceso. Otra red, vacía, repetida o `unverified` en testnet → 400.
+    for (const url of ['/trades?network=marte', '/trades?filter=todo', '/trades?cursor=basura', '/agents?network=marte', '/agents/map?network=x',
+      '/trades?network=public', '/trades?network=', '/trades?network=testnet&network=public', '/trades?network=unverified',
+      '/agents?network=public', '/agents/map?network=public', `/agents/${agent}/readiness?network=public`]) {
       const r = await get(url);
       strictEqual(r.statusCode, 400, url);
       ok(r.json().message, url);
@@ -83,6 +86,14 @@ async function main() {
     strictEqual(detail.json().amount, '15.6330869');
     strictEqual((await get(`/trades/${randomUUID()}`)).statusCode, 404);
     strictEqual((await get('/trades/no-es-uuid')).statusCode, 404);
+    // Una operación de mainnet en la misma base no existe para la consola de testnet.
+    const mainnetTrade = (await db.getOne<{ id: string }>(
+      `INSERT INTO trades (seller_id, buyer_id, flow, provider_id, amount_mxn, amount_stroops, secret_hash, status, network)
+       VALUES ($1, $2, 'deposit', $1, 300, 156330869, $3, 'pending', 'public') RETURNING id`,
+      [agent, client, randomUUID().replace(/-/g, '').padEnd(64, '1')],
+    ))!.id;
+    strictEqual((await get(`/trades/${mainnetTrade}`)).statusCode, 404, 'otra red → 404');
+    ok(!(await get('/trades')).json().items.some((t: any) => t.id === mainnetTrade));
     console.log('   ✓ detalle\n');
 
     console.log('5. Agentes, mapa y veredicto');

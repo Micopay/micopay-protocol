@@ -66,6 +66,10 @@ jobs:
       - name: Tests de /api/admin con Cloudflare Access (A4, PostgreSQL real) — BLOQUEANTE
         timeout-minutes: 5
         run: npm run test:admin-console-auth
+      # T7: la consola de testnet solo existe con toda su configuración propia.
+      - name: Tests del arranque de la consola de testnet — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:testnet-console-boot
       - name: Tests de las rutas de datos de la consola — BLOQUEANTE
         timeout-minutes: 5
         run: npm run test:admin-console-data
