@@ -87,7 +87,8 @@
     "test:admin-console-users": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleUsers.test.ts",
     "test:admin-console-writes": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleWrites.test.ts",
     "test:admin-console-auth": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleAuth.test.ts",
-    "test:disputes": "cross-env DATABASE_URL=postgresql://127.0.0.1:9/none ALLOW_IN_MEMORY_DB=true MOCK_STELLAR=false STELLAR_RPC_URL=http://127.0.0.1:9 SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/disputes.test.ts"
+    "test:testnet-boot": "node --import tsx src/tests/testnetBoot.test.ts",
+    "test:disputes": "cross-env DATABASE_URL=postgresql://127.0.0.1:9/none ALLOW_IN_MEMORY_DB=true MOCK_STELLAR=false STELLAR_RPC_URL=http://127.0.0.1:47391 SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/disputes.test.ts"
   },
   "dependencies": {
     "@fastify/cors": "^8.5.0",

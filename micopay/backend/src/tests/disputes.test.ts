@@ -1,3 +1,4 @@
+import http from 'node:http';
 import Fastify from 'fastify';
 import fastifyJwt from '@fastify/jwt';
 import { strictEqual, ok } from 'assert';
@@ -174,8 +175,8 @@ async function runDisputeTests() {
   // --- TEST C: La resolución desde el panel está desactivada ---
   // Soporte no mueve fondos ni cambia el estado de una operación. La ruta
   // responde 503 para cualquier resolución y no toca trades, disputas, usuarios
-  // ni la cadena (con MOCK_STELLAR=false y un RPC inalcanzable, una llamada a
-  // la cadena terminaría en otro código, no en 503).
+  // ni la cadena (MOCK_STELLAR=false y el RPC apunta a un doble que cuenta las
+  // peticiones).
   console.log('Testing POST /admin/disputes/:id/resolve is disabled...');
 
   const resolveNonAdmin = await app.inject({
@@ -203,6 +204,16 @@ async function runDisputeTests() {
 
   const before = JSON.stringify(await snapshot());
 
+  // Doble del RPC de Soroban: cuenta cada petición que llegue. Resolver una
+  // disputa movía fondos por aquí; desactivada, no debe llegar ninguna.
+  let rpcCalls = 0;
+  const rpcDouble = http.createServer((_req, res) => {
+    rpcCalls += 1;
+    res.writeHead(503).end();
+  });
+  const rpcPort = Number(new URL(config.stellarRpcUrl).port);
+  await new Promise<void>((resolve) => rpcDouble.listen(rpcPort, '127.0.0.1', resolve));
+
   const attempts: Array<{ disputeId: string; payload: Record<string, string> }> = [
     { disputeId: dispute1Data.dispute.id, payload: { resolution: 'refund_buyer', note: 'n' } },
     { disputeId: dispute1Data.dispute.id, payload: { resolution: 'buyer_wins' } },
@@ -227,6 +238,8 @@ async function runDisputeTests() {
     strictEqual(res.json().code, 'DISPUTE_RESOLUTION_DISABLED');
   }
 
+  await new Promise<void>((resolve) => rpcDouble.close(() => resolve()));
+  strictEqual(rpcCalls, 0, 'ninguna llamada a la cadena');
   strictEqual(JSON.stringify(await snapshot()), before, 'Trades, disputes and users unchanged');
 
   const stillOpen = await db.getOne<{ status: string }>('SELECT status FROM trade_disputes WHERE id = $1', [dispute1Data.dispute.id]);
