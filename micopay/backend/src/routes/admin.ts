@@ -4,7 +4,7 @@ import { pauseUser, unpauseUser } from '../services/abuse.service.js';
 import { getKycAuditTrail, type GateDecision } from '../services/kyc-gate.service.js';
 import { generateMonthlyFiling } from '../services/compliance.service.js';
 import { listAdminDisputes } from '../services/admin.service.js';
-import { AppError, NotFoundError } from '../utils/errors.js';
+import { AppError, NotFoundError, ValidationError } from '../utils/errors.js';
 import { adminMiddleware } from '../middleware/auth.middleware.js';
 import db, { rowNetwork } from '../db/schema.js';
 
@@ -354,10 +354,14 @@ export async function adminRoutes(app: FastifyInstance) {
     const numericMonth = month !== undefined ? Number(month) : NaN;
 
     if (isNaN(numericYear) || isNaN(numericMonth) || numericMonth < 1 || numericMonth > 12) {
-      throw new Error('year and month (1-12) are required in body');
+      throw new ValidationError(
+        'INVALID_FILING_PERIOD',
+        'Indica el año y el mes (1 a 12).',
+        'year and month (1-12) are required in body',
+      );
     }
 
-    const filing = await generateMonthlyFiling(numericYear, numericMonth);
+    const filing = await generateMonthlyFiling(numericYear, numericMonth, request.user.id);
     return { success: true, filing };
   });
 }

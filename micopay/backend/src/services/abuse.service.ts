@@ -597,31 +597,40 @@ export async function getDisputeByTradeId(tradeId: string): Promise<DisputeRecor
   );
 }
 
+/**
+ * `adminId` null = pausa automática del sistema (cancelaciones o disputas en
+ * exceso); con id, la hizo ese operador. El cambio y su evento van en una
+ * transacción: si el evento no se guarda, la cuenta no cambia.
+ */
 export async function pauseUser(
   userId: string,
   reason: string,
   adminId: string | null,
 ): Promise<void> {
-  await db.execute(
-    // RED-1: pausar tiene que sacar del mapa de verdad. `availability` y
-    // `merchant_available` son el mismo hecho contado dos veces; escribir solo
-    // uno dejaba al proveedor pausado pero visible.
-    `UPDATE users
-     SET is_suspended = true,
-         availability = 'paused',
-         merchant_available = false,
-         suspended_at = NOW(),
-         suspension_reason = $2
-     WHERE id = $1`,
-    [userId, reason],
-  );
+  await db.withTransaction(async (tx) => {
+    const updated = await tx.getOne<{ id: string }>(
+      // RED-1: pausar tiene que sacar del mapa de verdad. `availability` y
+      // `merchant_available` son el mismo hecho contado dos veces; escribir solo
+      // uno dejaba al proveedor pausado pero visible.
+      `UPDATE users
+       SET is_suspended = true,
+           availability = 'paused',
+           merchant_available = false,
+           suspended_at = NOW(),
+           suspension_reason = $2
+       WHERE id = $1
+       RETURNING id`,
+      [userId, reason],
+    );
+    if (!updated) throw new NotFoundError("USER_NOT_FOUND", "Usuario no encontrado", `User ${userId}`);
 
-  await logAuditEvent({
-    action: "admin.user.suspended",
-    actorUserId: adminId,
-    entityType: "user",
-    entityId: userId,
-    details: { reason },
+    await logAuditEvent({
+      action: "admin.user.suspended",
+      actorUserId: adminId,
+      entityType: "user",
+      entityId: userId,
+      details: { reason, source: adminId ? "operator" : "automatic" },
+    }, tx);
   });
 }
 
@@ -629,26 +638,30 @@ export async function unpauseUser(
   userId: string,
   adminId: string | null,
 ): Promise<void> {
-  await db.execute(
-    // Reactivar no re-publica sola a una cuenta: vuelve en pausa y es la
-    // persona quien decide ponerse disponible otra vez. Y si nunca fue agente,
-    // levantar una suspension no puede convertirla en uno.
-    `UPDATE users
-     SET is_suspended = false,
-         availability = 'paused',
-         merchant_available = false,
-         suspended_at = NULL,
-         suspension_reason = NULL
-     WHERE id = $1`,
-    [userId],
-  );
+  await db.withTransaction(async (tx) => {
+    const updated = await tx.getOne<{ id: string }>(
+      // Reactivar no re-publica sola a una cuenta: vuelve en pausa y es la
+      // persona quien decide ponerse disponible otra vez. Y si nunca fue agente,
+      // levantar una suspension no puede convertirla en uno.
+      `UPDATE users
+       SET is_suspended = false,
+           availability = 'paused',
+           merchant_available = false,
+           suspended_at = NULL,
+           suspension_reason = NULL
+       WHERE id = $1
+       RETURNING id`,
+      [userId],
+    );
+    if (!updated) throw new NotFoundError("USER_NOT_FOUND", "Usuario no encontrado", `User ${userId}`);
 
-  await logAuditEvent({
-    action: "admin.user.unsuspended",
-    actorUserId: adminId,
-    entityType: "user",
-    entityId: userId,
-    details: {},
+    await logAuditEvent({
+      action: "admin.user.unsuspended",
+      actorUserId: adminId,
+      entityType: "user",
+      entityId: userId,
+      details: { source: adminId ? "operator" : "automatic" },
+    }, tx);
   });
 }
 
