@@ -19,6 +19,8 @@
  * - Puente: el escritor del cursor adopta un cursor viejo sin red.
  * - La consola (`micopay_console`) lee las tres redes con las consultas de
  *   sus rutas y no escribe; ningún runtime borra personas.
+ * - Los logins de la consola de testnet (T7, migración 20261222130000) solo
+ *   ven y escriben testnet, y sin CONNECT a la base no reciben nada.
  * - El reverso (sql/cutover/1c_reverso.sql) devuelve la base de antes y el
  *   corte se puede volver a correr.
  *
@@ -45,7 +47,12 @@ const RUN = Math.random().toString(36).slice(2, 8);
 const DB = `rls1c_test_${RUN}`;
 const PW = `pw_${RUN}`;
 const ROLES = ['micopay_migrator', 'micopay_public', 'micopay_testnet', 'micopay_quarantine_ro', 'micopay_console',
-  'micopay_console_writer'];
+  'micopay_console_writer', 'micopay_console_testnet', 'micopay_console_writer_testnet'];
+const TESTNET_LOGINS = sqlFile('20261222130000_console_testnet_logins');
+
+function sqlFile(name: string, dir: 'up' | 'down' = 'up'): string {
+  return readFileSync(join(process.cwd(), '..', 'sql', 'migrations', `${name}.${dir}.sql`), 'utf-8');
+}
 // Tablas de solo inserción (trigger prevent_update_or_delete).
 const APPEND_ONLY = [
   'platform_risk_events', 'compliance_alerts', 'compliance_filings', 'compliance_filings_net',
@@ -147,6 +154,7 @@ async function main(): Promise<void> {
       await c.query(readFileSync(join(process.cwd(), '..', 'sql', 'migrations', '20261210120000_console_login.up.sql'), 'utf-8'));
       await c.query(readFileSync(join(process.cwd(), '..', 'sql', 'migrations', '20261211120000_console_personas.up.sql'), 'utf-8'));
       await c.query(readFileSync(join(process.cwd(), '..', 'sql', 'migrations', '20261211140000_console_writer.up.sql'), 'utf-8'));
+      await c.query(TESTNET_LOGINS);
 
       // Histórico antes del corte, ya etiquetado (1B).
       seller = (await c.query(`INSERT INTO users (username) VALUES ($1) RETURNING id`, [`agente_${RUN}`])).rows[0].id;
@@ -429,6 +437,96 @@ async function main(): Promise<void> {
     }
     strictEqual(await code(pub.query('DELETE FROM users WHERE id = $1', [buyer])), '42501', 'la app no borra personas');
     strictEqual(await code(again.query('DELETE FROM users WHERE id = $1', [buyer])), '42501');
+    console.log('   ✓\n');
+
+    console.log('9b. Consola de testnet (T7): sus logins solo ven y escriben testnet');
+    const ctest = pool('micopay_console_testnet');
+    const wtest = pool('micopay_console_writer_testnet');
+    const treader = {
+      getOne: async (text: string, params?: any[]) => (await ctest.query(text, params)).rows[0] ?? null,
+      getMany: async (text: string, params?: any[]) => (await ctest.query(text, params)).rows,
+    };
+    const CT = `C${'X'.repeat(55)}`;
+    // Filas de las dos redes, sembradas con el usuario maestro (se salta RLS).
+    await withClient(urlFor(), async (c) => {
+      for (const [network, trade] of [['public', T.pub], ['testnet', T.test]]) {
+        await c.query(
+          `INSERT INTO escrow_events (network, contract_id, event_id, type, contract_trade_id, trade_id, ledger, tx_hash)
+           VALUES ($1, $2, $3, 'locked', $4, $5, 10, $6)`,
+          [network, CT, `t7-${network}-${RUN}`, 'c'.repeat(64), trade, (network === 'public' ? 'a' : 'b').repeat(64)]);
+      }
+      await c.query(`INSERT INTO staff_activity (staff_id, action, network) VALUES ($1, 'trade.viewed', 'public')`, [staffId]);
+      await c.query(
+        `INSERT INTO support_cases (kind, source_id, trade_id, network, status, assignee_staff_id, taken_at)
+         VALUES ('discrepancy', $1::text, $1::uuid, 'public', 'in_progress', $2, NOW())`, [T.pub, staffId]);
+    });
+    deepStrictEqual((await ctest.query('SELECT DISTINCT network::text AS n FROM trades')).rows, [{ n: 'testnet' }], 'solo operaciones de testnet');
+    deepStrictEqual(ids((await ctest.query('SELECT id FROM trades WHERE id = ANY($1)', [[T.pub, T.test, T.unv]])).rows), [T.test]);
+    deepStrictEqual((await ctest.query('SELECT DISTINCT network::text AS n FROM escrow_events')).rows, [{ n: 'testnet' }]);
+    strictEqual((await ctest.query(`SELECT 1 FROM audit_log WHERE network <> 'testnet'`)).rowCount, 0);
+    strictEqual((await ctest.query(`SELECT 1 FROM support_cases WHERE network <> 'testnet'`)).rowCount, 0);
+    strictEqual((await ctest.query(`SELECT 1 FROM staff_activity WHERE network = 'public'`)).rowCount, 0, 'ni actividad de mainnet');
+    ok((await ctest.query('SELECT 1 FROM user_admin_notes WHERE user_id = $1', [buyer])).rowCount === 1, 'las notas de la persona sí');
+    // Las consultas de las rutas, tal cual, con la red de este proceso.
+    const tpage = await listTrades(treader, { network: 'testnet', filter: 'all', cursor: null });
+    ok(tpage.items.some((t: any) => t.id === T.test) && tpage.items.every((t: any) => t.network === 'testnet'));
+    const tdetail = await getTradeDetail(treader, T.test, 'testnet', { legacyContract: () => CT });
+    strictEqual(tdetail?.id, T.test);
+    strictEqual(await getTradeDetail(treader, T.pub, 'public', { legacyContract: () => CT }), null, 'una de mainnet no existe');
+    await ctest.query(AGENT_MAP_SQL, agentMapParams());
+    strictEqual((await getUserDetail(treader, buyer))?.id, buyer);
+    ok((await searchPeople(treader, `cliente_${RUN}`)).users.some((u: any) => u.id === buyer));
+    await searchPeople(treader, '5512345678');
+    ok((await listCases(treader, { network: 'testnet', status: 'in_progress' })).items.some((c: any) => c.tradeId === T.test));
+    strictEqual((await listCases(treader, { network: 'public', status: 'in_progress' })).items.length, 0);
+    await ctest.query(`SELECT id, issuer, subject, name, email, status FROM staff_members WHERE issuer = 'x'`);
+    strictEqual(await code(ctest.query('SELECT payload FROM escrow_events')), '42501', 'sin el payload');
+    strictEqual(await code(ctest.query('SELECT phone_hash FROM users')), '42501', 'sin columnas sensibles');
+    strictEqual(await code(ctest.query('SELECT 1 FROM trade_messages')), '42501', 'sin mensajes');
+    strictEqual(await code(ctest.query(`UPDATE trades SET status = 'completed' WHERE id = $1`, [T.test])), '42501', 'sin escribir');
+    strictEqual(await code(ctest.query(`INSERT INTO user_admin_notes (user_id, author_staff_id, body) VALUES ($1, $2, 'x')`, [buyer, staffId])), '42501');
+    strictEqual(await code(ctest.query(`SELECT * FROM console_link_staff('https://x.cloudflareaccess.com', 'y', 'z@x')`)), '42501');
+
+    await wtest.query(`INSERT INTO user_admin_notes (user_id, author_staff_id, body) VALUES ($1, $2, 'nota testnet')`, [buyer, staffId]);
+    await wtest.query(`INSERT INTO staff_activity (staff_id, action, network) VALUES ($1, 'case.taken', 'testnet')`, [staffId]);
+    await wtest.query(`INSERT INTO staff_activity (staff_id, action, user_id) VALUES ($1, 'user.viewed', $2)`, [staffId, buyer]);
+    strictEqual(await code(wtest.query(`INSERT INTO staff_activity (staff_id, action, network) VALUES ($1, 'case.taken', 'public')`, [staffId])),
+      '42501', 'el escritor de testnet no deja actividad de mainnet');
+    strictEqual(await code(wtest.query(
+      `INSERT INTO support_cases (kind, source_id, trade_id, network, status, assignee_staff_id, taken_at)
+       VALUES ('claim', $1::text, $1::uuid, 'public', 'in_progress', $2, NOW())`, [T.pub, staffId])), '42501',
+      'ni abre casos de mainnet');
+    // El caso de testnet que abrió el escritor de mainnet arriba se toca; el de mainnet no se ve.
+    strictEqual((await wtest.query(`UPDATE support_cases SET status = 'closed' WHERE trade_id = $1 RETURNING 1`, [T.pub])).rowCount, 0,
+      'un caso de mainnet no se toca');
+    strictEqual((await wtest.query(`UPDATE support_cases SET updated_at = NOW() WHERE trade_id = $1 RETURNING 1`, [T.test])).rowCount, 1);
+    strictEqual(await code(wtest.query(`UPDATE support_cases SET network = 'public' WHERE trade_id = $1`, [T.test])), '42501',
+      'ni se cambia de red');
+    strictEqual(await code(wtest.query('SELECT 1 FROM trades')), '42501', 'el escritor no lee operaciones');
+    strictEqual(await code(wtest.query('SELECT 1 FROM users')), '42501', 'ni personas');
+    strictEqual(await code(wtest.query('DELETE FROM user_admin_notes')), '42501');
+    strictEqual(await code(wtest.query(`UPDATE staff_members SET subject = 'x' WHERE id = $1`, [staffId])), '42501');
+    strictEqual((await wtest.query(`SELECT id FROM console_link_staff('https://x.cloudflareaccess.com', $1, $2)`,
+      [`t7-${RUN}`, `nadie-${RUN}@micopay.com.mx`])).rowCount, 0, 'vincula con la misma función que mainnet');
+    // La consola de mainnet no ve lo que no es suyo de más: sigue viendo las tres redes, como antes.
+    deepStrictEqual(ids((await consola.query('SELECT id FROM trades WHERE id = ANY($1)', [[T.pub, T.test]])).rows), [T.pub, T.test].sort());
+
+    // Sin CONNECT a la base, la migración no les da nada; con CONNECT, otra vez todo.
+    const privs = async () => (await withClient(urlFor(), (c) => c.query(
+      `SELECT has_table_privilege('micopay_console_testnet', 'trades', 'SELECT') AS r,
+              has_table_privilege('micopay_console_writer_testnet', 'support_cases', 'INSERT') AS w`))).rows[0];
+    await withClient(urlFor(), async (c) => {
+      await c.query(sqlFile('20261222130000_console_testnet_logins', 'down'));
+      await c.query(`REVOKE CONNECT ON DATABASE ${DB} FROM PUBLIC`);
+      await c.query(TESTNET_LOGINS);
+    });
+    deepStrictEqual(await privs(), { r: false, w: false }, 'sin CONNECT: nada');
+    await withClient(urlFor(), async (c) => {
+      await c.query(`GRANT CONNECT ON DATABASE ${DB} TO micopay_console_testnet, micopay_console_writer_testnet`);
+      await c.query(TESTNET_LOGINS);
+    });
+    deepStrictEqual(await privs(), { r: true, w: true }, 'con CONNECT: lo de antes');
+    await withClient(urlFor(), (c) => c.query(`GRANT CONNECT ON DATABASE ${DB} TO PUBLIC`));
     console.log('   ✓\n');
 
     console.log('10. Reverso del corte y otra vez el corte');
