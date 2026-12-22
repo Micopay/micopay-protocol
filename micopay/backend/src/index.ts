@@ -17,6 +17,7 @@ import { defiRoutes } from './routes/defi.js';
 import { merchantRoutes } from './routes/merchants.js';
 import { adminRoutes } from './routes/admin.js';
 import { adminConsoleRoutes } from './routes/adminConsole.js';
+import { consoleBoot } from './routes/consoleBoot.js';
 import { tradeSafetyRoutes } from './routes/trade-safety.js';
 import { rateRoutes } from './routes/rate.js';
 import { kycRoutes } from './routes/kyc.js';
@@ -258,6 +259,8 @@ app.get('/health', async (_request, reply) => {
     eventListenerState: eventListenerState(),
     eventListenerContracts: eventListeners.map((listener) => listener.contractId),
     eventListenerLagLedgers: eventListeners.length > 0 ? Math.max(...eventListeners.map((listener) => listener.lagLedgers())) : null,
+    // T7: 'on', 'off' o 'misconfigured' (no se registró por falta de configuración).
+    console: consoleState.state,
     configCheck: {
       hasPlatformKey: !!config.platformSecretKey,
       hasContractId: !!config.escrowContractId,
@@ -300,10 +303,15 @@ app.register(tradeSafetyRoutes, { prefix: '' });
 // mainnet, y Etherfuse (retiro a banco y ramp) usa una sola cuenta para las dos
 // redes. Solo existen en mainnet, hasta que cada uno tenga su versión de testnet.
 const mainnetOnly = rowNetwork() === 'public';
-if (mainnetOnly) {
-  app.register(adminRoutes, { prefix: '' });
-  // Consola de administración (A4): Cloudflare Access + staff_members, aparte de /admin.
+if (mainnetOnly) app.register(adminRoutes, { prefix: '' });
+// Consola de administración (A4): Cloudflare Access + staff_members, aparte de
+// /admin. En testnet (T7) solo si se pide y con toda su configuración propia;
+// si falta algo, no existe ninguna ruta de consola y /health lo dice.
+const consoleState = consoleBoot(rowNetwork());
+if (consoleState.state === 'on') {
   app.register(adminConsoleRoutes, { prefix: '/api/admin' });
+} else if (consoleState.state === 'misconfigured') {
+  console.error(`❌ Consola de testnet NO registrada: ${consoleState.problems.join('; ')}`);
 }
 app.register(rateRoutes, { prefix: '' });
 app.register(kycRoutes, { prefix: '' });

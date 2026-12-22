@@ -10,6 +10,7 @@
  */
 
 import { decideReconciliation } from './escrowReconciliation.service.js';
+import { contractTradeIdFor } from './lockAttempt.service.js';
 import type { OnChainEscrowTrade } from './stellar.service.js';
 
 export type AdminNetwork = 'public' | 'testnet';
@@ -39,10 +40,48 @@ export interface TradeSummary {
 
 export type TxKind = 'lock' | 'release' | 'refund' | 'decline' | 'report';
 
+/**
+ * Una transaccion de la operacion. `source`: de donde salio el hash, aparte de
+ * donde salio el estado leido por RPC (`chain.source`).
+ * - `db`: lo guardo la app o la auditoria; `at` es cuando se confirmo.
+ * - `event`: solo del evento del contrato; `at` es null (la base no guarda la
+ *   hora del ledger, y `recorded_at` es la hora de registro, no la de la
+ *   transaccion) y `ledger` dice cuando.
+ * - `both`: las dos fuentes dicen el mismo hash.
+ */
+export interface TxLink {
+  kind: TxKind;
+  hash: string;
+  at: string | null;
+  ledger: number | null;
+  source: 'db' | 'event' | 'both';
+}
+
+/**
+ * Por que falta el hash de una transaccion que deberia existir.
+ * - `missing`: ninguna fuente lo tiene.
+ * - `conflict`: las fuentes dan hashes distintos; no se elige uno.
+ * - `ambiguous`: el evento no es claramente de esta operacion (otra fila con
+ *   el mismo contrato e id de contrato, o el listener lo asigno a otra).
+ */
+export interface TxGap {
+  kind: TxKind;
+  reason: 'missing' | 'conflict' | 'ambiguous';
+}
+
+export interface EscrowEventRow {
+  type: 'locked' | 'released' | 'refunded' | 'declined' | 'reported';
+  tx_hash: string;
+  ledger: number;
+  trade_id: string | null;
+}
+
 export interface TradeDetail extends TradeSummary {
   contractId: string | null;
   capabilities: { decline: boolean; reportPaid: boolean };
-  txs: Array<{ kind: TxKind; hash: string; at: string }>;
+  txs: TxLink[];
+  /** Transacciones que deberian estar y no tienen hash, y por que. */
+  txGaps: TxGap[];
   cashHandoff: { at: string } | null;
   claim: { status: string; at: string } | null;
   paidReport: { ledger: number; protectedUntilLedger: number } | null;
@@ -125,6 +164,103 @@ export function chainViewFromLive(
   return { state: onChain?.status ?? null, source: 'rpc', checkedAt: at.toISOString(), matches };
 }
 
+const KIND_BY_EVENT: Record<EscrowEventRow['type'], TxKind> = {
+  locked: 'lock',
+  released: 'release',
+  refunded: 'refund',
+  declined: 'decline',
+  reported: 'report',
+};
+const TX_ORDER: TxKind[] = ['lock', 'report', 'decline', 'refund', 'release'];
+
+/**
+ * Junta los hashes de la base y los de `escrow_events` sin adivinar (T15).
+ *
+ * - Cada tipo es una transaccion: dos hashes distintos para el mismo tipo son
+ *   una contradiccion y no se muestra ninguno.
+ * - Un evento asignado a otra operacion vuelve ambiguo su tipo.
+ * - `released`, `refunded` y `declined` son tipos distintos. Si la base llama
+ *   `refund` al hash que el contrato emitio como `declined`, manda el contrato:
+ *   una negativa no se convierte en reembolso.
+ * - Lo que el estado de la fila exige y no tiene hash queda en `gaps`.
+ */
+export function mergeTxs(input: {
+  tradeId: string;
+  status: string;
+  refundCause: TradeDetail['refundCause'];
+  db: Array<{ kind: TxKind; hash: string; at: string }>;
+  /** null = no se pudieron buscar (sin red o sin contrato). */
+  events: EscrowEventRow[] | null;
+  /** Otra fila comparte contrato e id de contrato: los eventos no se pueden atribuir. */
+  ambiguous?: boolean;
+}): { txs: TxLink[]; gaps: TxGap[] } {
+  const ambiguousKinds = new Set<TxKind>();
+  const eventHashes = new Map<TxKind, Map<string, number>>();
+  for (const e of input.events ?? []) {
+    const kind = KIND_BY_EVENT[e.type];
+    if (!kind) continue;
+    if (input.ambiguous || (e.trade_id !== null && e.trade_id !== input.tradeId)) {
+      ambiguousKinds.add(kind);
+      continue;
+    }
+    const byHash = eventHashes.get(kind) ?? new Map<string, number>();
+    byHash.set(e.tx_hash, Math.min(byHash.get(e.tx_hash) ?? e.ledger, e.ledger));
+    eventHashes.set(kind, byHash);
+  }
+  // El contrato dice que fue negativa: ni la base ni otro evento lo vuelven reembolso.
+  const declined = new Set(eventHashes.get('decline')?.keys() ?? []);
+  for (const h of declined) eventHashes.get('refund')?.delete(h);
+
+  const dbHashes = new Map<TxKind, Map<string, string>>();
+  for (const t of input.db) {
+    const kind: TxKind = t.kind === 'refund' && declined.has(t.hash) ? 'decline' : t.kind;
+    const byHash = dbHashes.get(kind) ?? new Map<string, string>();
+    if (!byHash.has(t.hash) || t.at < byHash.get(t.hash)!) byHash.set(t.hash, t.at);
+    dbHashes.set(kind, byHash);
+  }
+
+  const txs: TxLink[] = [];
+  const gaps: TxGap[] = [];
+  for (const kind of TX_ORDER) {
+    if (ambiguousKinds.has(kind)) {
+      gaps.push({ kind, reason: 'ambiguous' });
+      continue;
+    }
+    const fromDb = dbHashes.get(kind) ?? new Map<string, string>();
+    const fromEvents = eventHashes.get(kind) ?? new Map<string, number>();
+    const hashes = new Set([...fromDb.keys(), ...fromEvents.keys()]);
+    if (hashes.size > 1) {
+      gaps.push({ kind, reason: 'conflict' });
+      continue;
+    }
+    const [hash] = hashes;
+    if (!hash) continue;
+    const inDb = fromDb.has(hash);
+    const inEvents = fromEvents.has(hash);
+    txs.push({
+      kind,
+      hash,
+      at: inDb ? fromDb.get(hash)! : null,
+      ledger: inEvents ? fromEvents.get(hash)! : null,
+      source: inDb && inEvents ? 'both' : inDb ? 'db' : 'event',
+    });
+  }
+
+  // Lo que el estado exige. Un reembolso puede ser por negativa o por vencimiento.
+  const has = (k: TxKind) => txs.some((t) => t.kind === k) || gaps.some((g) => g.kind === k);
+  const expected: TxKind[] = [];
+  if (['locked', 'revealing', 'completed', 'refunded'].includes(input.status)) expected.push('lock');
+  if (input.status === 'completed') expected.push('release');
+  if (input.status === 'refunded' && !has('refund') && !has('decline')) {
+    expected.push(input.refundCause === 'decline' ? 'decline' : 'refund');
+  }
+  for (const kind of expected) if (!has(kind)) gaps.push({ kind, reason: 'missing' });
+
+  // Orden de la operacion (lock, constancia, negativa o reembolso, liberacion):
+  // las horas de la base y los ledgers de los eventos no se comparan entre si.
+  return { txs, gaps };
+}
+
 /**
  * Causa del reembolso segun la auditoria. `decline` lo escriben la ruta y el
  * listener; un refund con hash y sin decline es el de vencimiento (el contrato
@@ -164,7 +300,7 @@ const SELECT = `
                                     WHERE al.trade_id = t.id AND al.from_state <> al.to_state)) AS status_changed_at,
          t.provider_id, t.escrow_contract_id, t.lock_tx_hash, t.release_tx_hash,
          t.locked_at, t.completed_at, t.funds_timeout_ledger, t.refund_started_at,
-         t.secret_hash, t.seller_id, t.buyer_id,
+         t.secret_hash, t.contract_trade_id, t.seller_id, t.buyer_id,
          c.id AS client_id, c.username AS client_username,
          a.id AS agent_id, a.username AS agent_username,
          -- Una cuenta borrada conserva su direccion en deleted_stellar_address: el escrow se pacto con ella.
@@ -255,6 +391,12 @@ export async function findTradeSummary(db: Reader, id: string): Promise<TradeSum
 export interface DetailDeps {
   /** Funciones del contrato; solo las conoce el backend de esa red. */
   capabilities?: (row: { escrow_contract_id: string | null; asset_code: string }) => { decline: boolean; reportPaid: boolean };
+  /**
+   * Contrato de una fila sin `escrow_contract_id` (legacy). Solo lo sabe el
+   * backend de esa red (escrowContractForTrade); sin el, esas filas no buscan
+   * eventos.
+   */
+  legacyContract?: (row: { escrow_contract_id: string | null; asset_code: string | null }) => string | null;
   /** `get_trade` en vivo. Si lanza, la cadena queda como no verificable. */
   readChain?: (row: Record<string, any>) => Promise<OnChainEscrowTrade | null>;
   now?: () => Date;
@@ -288,7 +430,7 @@ export async function getTradeDetail(
     metadata: (typeof e.metadata === 'string' ? JSON.parse(e.metadata) : e.metadata) as Record<string, any> | null,
   }));
 
-  const txs: TradeDetail['txs'] = [];
+  const txs: Array<{ kind: TxKind; hash: string; at: string }> = [];
   if (row.lock_tx_hash) txs.push({ kind: 'lock', hash: row.lock_tx_hash, at: iso(row.locked_at ?? row.created_at)! });
   for (const e of metas) {
     const m = e.metadata;
@@ -302,10 +444,31 @@ export async function getTradeDetail(
   if (row.status === 'completed' && row.release_tx_hash) {
     txs.push({ kind: 'release', hash: row.release_tx_hash, at: iso(row.completed_at ?? row.created_at)! });
   }
-  const seen = new Set<string>();
-  const uniqueTxs = txs
-    .filter((t) => (seen.has(`${t.kind}:${t.hash}`) ? false : (seen.add(`${t.kind}:${t.hash}`), true)))
-    .sort((a, b) => a.at.localeCompare(b.at));
+  // Eventos del contrato de esta operacion, en su red y con su id de contrato
+  // (la misma identidad que usan el listener y la conciliacion).
+  const contractOf = (r: { escrow_contract_id: string | null; asset_code: string | null }) =>
+    r.escrow_contract_id ?? deps.legacyContract?.(r) ?? null;
+  const contract = contractOf(row);
+  const contractTradeId: string | null = row.contract_trade_id
+    ?? (row.secret_hash ? contractTradeIdFor(row.secret_hash) : null);
+  let events: EscrowEventRow[] | null = null;
+  let ambiguous = false;
+  if (network !== 'unverified' && contract && contractTradeId) {
+    events = await db.getMany<EscrowEventRow>(
+      `SELECT type, tx_hash, ledger, trade_id FROM escrow_events
+        WHERE network = $1 AND contract_id = $2 AND contract_trade_id = $3
+        ORDER BY ledger, id`,
+      [network, contract, contractTradeId],
+    );
+    const others = await db.getMany<{ escrow_contract_id: string | null; asset_code: string | null }>(
+      `SELECT escrow_contract_id, asset_code FROM trades
+        WHERE contract_trade_id = $1 AND id <> $2 AND network = $3`,
+      [contractTradeId, id, network],
+    );
+    ambiguous = others.some((o) => contractOf(o) === contract);
+  }
+  const refundCause = refundCauseFrom(row.status, metas.filter((e) => e.to_state === 'refunded').map((e) => e.metadata));
+  const merged = mergeTxs({ tradeId: id, status: row.status, refundCause, db: txs, events, ambiguous });
 
   let chain = chainViewFromRow(row);
   let timeoutLedger: number | null = row.funds_timeout_ledger ?? null;
@@ -329,13 +492,14 @@ export async function getTradeDetail(
     chain,
     contractId: row.escrow_contract_id ?? null,
     capabilities: deps.capabilities?.(row) ?? { decline: false, reportPaid: false },
-    txs: uniqueTxs,
+    txs: merged.txs,
+    txGaps: merged.gaps,
     cashHandoff: handoff ? { at: iso(handoff.confirmed_at)! } : null,
     claim: claim ? { status: claim.status, at: iso(claim.created_at)! } : null,
     // El ledger de la constancia no se guarda en la base; llega con los eventos de B4.
     paidReport: null,
     refundStartedAt: iso(row.refund_started_at),
-    refundCause: refundCauseFrom(row.status, metas.filter((e) => e.to_state === 'refunded').map((e) => e.metadata)),
+    refundCause,
     timeoutLedger,
   };
 }

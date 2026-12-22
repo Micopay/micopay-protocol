@@ -9,7 +9,8 @@ import { evaluateAgentReadiness, readHorizonAccount, type EvaluateInput } from '
 const ISSUER = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
 const OTHER_ISSUER = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
 const AT = new Date('2026-12-04T12:00:00Z');
-const ACTIVE = { deleted: false, suspended: false, banned: false, providerStatus: 'active' };
+const ENROLLED = { effectiveKycLevel: 1, kycProvider: 'didit', hasLocation: true, termsConfirmed: true };
+const ACTIVE = { deleted: false, suspended: false, banned: false, providerStatus: 'active', enrollment: ENROLLED };
 
 const account = (xlm: string, lines: Array<Record<string, unknown>> = [], subentries = lines.length) => ({
   balances: [{ asset_type: 'native', balance: xlm, selling_liabilities: '0' }, ...lines] as any,
@@ -98,13 +99,54 @@ function testSuspendedAndBanned() {
   console.log('  ✓ suspendido, bloqueado, borrado y alta pendiente');
 }
 
+// T14: la misma regla que el alta. Wallet lista no basta.
+function testEnrollmentRule() {
+  const cases: Array<[string, Partial<typeof ENROLLED>, string, string, string]> = [
+    ['KYC vencido (nivel vigente 0)', { effectiveKycLevel: 0 }, 'Identidad sin verificar o vencida', 'kyc',
+      'Sin verificación de identidad vigente; se exige nivel 1'],
+    ['solo Etherfuse', { effectiveKycLevel: 0, kycProvider: 'etherfuse' }, 'Identidad sin verificar o vencida', 'kyc',
+      'Sin verificación de identidad vigente; se exige nivel 1'],
+    ['sin zona', { hasLocation: false }, 'Alta incompleta', 'profile', 'Falta la zona'],
+    ['sin términos', { termsConfirmed: false }, 'Alta incompleta', 'profile', 'Faltan los términos'],
+  ];
+  for (const [name, over, headline, key, detail] of cases) {
+    const r = evaluateAgentReadiness(base({ account: { ...ACTIVE, enrollment: { ...ENROLLED, ...over } } }));
+    strictEqual(r.verdict, 'blocked', `${name}: never ready`);
+    strictEqual(r.headline, headline, name);
+    strictEqual(r.perFlow.cashout.verdict, 'blocked', name);
+    strictEqual(r.perFlow.deposit.verdict, 'blocked', name);
+    strictEqual(r.action, null, `${name}: not a wallet action`);
+    const check = r.checks.find((c) => c.key === key)!;
+    strictEqual(check.ok, false, name);
+    strictEqual(check.detail, detail, name);
+    strictEqual(r.checks.find((c) => c.key === 'micopay')!.ok, true, `${name}: account itself is fine`);
+    strictEqual(r.xlm.spendable, '18.5000000', `${name}: figures still returned`);
+  }
+  // Horizon caído o cuenta inexistente: el KYC sigue mandando sobre «No verificable».
+  const down = evaluateAgentReadiness(base({ horizon: 'error', account: { ...ACTIVE, enrollment: { ...ENROLLED, effectiveKycLevel: 0 } } }));
+  strictEqual(down.verdict, 'blocked');
+  strictEqual(down.headline, 'Identidad sin verificar o vencida');
+  strictEqual(down.checks.find((c) => c.key === 'kyc')!.ok, false);
+  const missing = evaluateAgentReadiness(base({ horizon: null, account: { ...ACTIVE, enrollment: { ...ENROLLED, effectiveKycLevel: 0 } } }));
+  strictEqual(missing.headline, 'Identidad sin verificar o vencida');
+  strictEqual(missing.action, null);
+  // Suspendido manda sobre el KYC.
+  const both = evaluateAgentReadiness(base({ account: { ...ACTIVE, suspended: true, enrollment: { ...ENROLLED, effectiveKycLevel: 0 } } }));
+  strictEqual(both.headline, 'Cuenta suspendida');
+  // Listo: las tres casillas de MicoPay en verde.
+  const ready = evaluateAgentReadiness(base({}));
+  deepStrictEqual(ready.checks.slice(0, 3).map((c) => [c.key, c.ok]), [['micopay', true], ['kyc', true], ['profile', true]]);
+  console.log('  ✓ KYC vencido, solo Etherfuse, sin zona y sin términos nunca dicen «Listo»');
+}
+
 function testHorizonDown() {
   const r = evaluateAgentReadiness(base({ horizon: 'error' }));
   strictEqual(r.verdict, 'unverifiable', 'Horizon down is never ready');
   strictEqual(r.headline, 'No verificable');
   strictEqual(r.checkedAt, null);
   deepStrictEqual(r.xlm, { balance: null, spendable: null, required: null });
-  ok(r.checks.filter((c) => c.key !== 'micopay').every((c) => c.ok === null));
+  // Lo de MicoPay (cuenta, KYC, alta) sale de la base; lo de la red queda sin saber.
+  ok(r.checks.filter((c) => !['micopay', 'kyc', 'profile'].includes(c.key)).every((c) => c.ok === null));
 
   const banned = evaluateAgentReadiness(base({ horizon: 'error', account: { ...ACTIVE, banned: true } }));
   strictEqual(banned.verdict, 'blocked', 'A banned account is blocked even without Horizon');
@@ -171,6 +213,7 @@ async function main() {
   testNoUsdcTrustline();
   testNoXlm();
   testSuspendedAndBanned();
+  testEnrollmentRule();
   testHorizonDown();
   testAccountNotFound();
   testNotAuthorized();

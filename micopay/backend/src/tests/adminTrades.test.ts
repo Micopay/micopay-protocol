@@ -9,6 +9,7 @@ import {
   decodeCursor,
   encodeCursor,
   formatStroops,
+  mergeTxs,
   refundCauseFrom,
 } from '../services/adminTrades.service.js';
 
@@ -107,10 +108,28 @@ function testCursor() {
   throws(() => decodeCursor(Buffer.from(`${AT.toISOString()}|1; DROP TABLE trades`).toString('base64url')), /INVALID_CURSOR/);
 }
 
+// T15: el contrato emite la negativa y el reembolso en la misma transaccion; no es un reembolso.
+function testMergeDeclineIsNotRefund() {
+  const H = 'b'.repeat(64);
+  const r = mergeTxs({
+    tradeId: 't1', status: 'refunded', refundCause: 'unknown',
+    db: [{ kind: 'refund', hash: H, at: '2026-12-06T12:00:00.000Z' }],
+    events: [
+      { type: 'refunded', tx_hash: H, ledger: 10, trade_id: 't1' },
+      { type: 'declined', tx_hash: H, ledger: 10, trade_id: 't1' },
+    ],
+  });
+  deepStrictEqual(r.txs, [{ kind: 'decline', hash: H, at: '2026-12-06T12:00:00.000Z', ledger: 10, source: 'both' }]);
+  deepStrictEqual(r.gaps, [{ kind: 'lock', reason: 'missing' }]);
+  // Sin eventos buscables (sin red o sin contrato): lo de la base, y lo que falta.
+  const noEvents = mergeTxs({ tradeId: 't1', status: 'refunded', refundCause: 'decline', db: [], events: null });
+  deepStrictEqual(noEvents.gaps, [{ kind: 'lock', reason: 'missing' }, { kind: 'decline', reason: 'missing' }]);
+}
+
 const tests = [
   testRowNeverChecked, testRowCheckedMatches, testRowCheckedNoEscrowState, testRowStaleCheck, testRowUnderReview,
   testLiveMatches, testLiveChainSettledRowOpen, testLiveWrongParties, testLiveNothingToCompare, testLiveNotFoundOpen,
-  testRefundCause, testFormatStroops, testCursor,
+  testRefundCause, testFormatStroops, testCursor, testMergeDeclineIsNotRefund,
 ];
 for (const t of tests) {
   t();

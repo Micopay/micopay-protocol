@@ -84,9 +84,10 @@
     "test:testnet-fase2": "cross-env ALLOW_IN_MEMORY_DB=true MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/testnetFase2.test.ts",
     "test:testnet-fase3": "node --import tsx src/tests/testnetFase3.test.ts",
     "test:admin-console-data": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleData.test.ts",
-    "test:admin-console-users": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleUsers.test.ts",
-    "test:admin-console-writes": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleWrites.test.ts",
+    "test:admin-console-users": "cross-env STELLAR_NETWORK=PUBLIC MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleUsers.test.ts",
+    "test:admin-console-writes": "cross-env STELLAR_NETWORK=PUBLIC MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleWrites.test.ts",
     "test:admin-console-auth": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleAuth.test.ts",
+    "test:testnet-console-boot": "node --import tsx src/tests/testnetConsoleBoot.test.ts",
     "test:testnet-boot": "node --import tsx src/tests/testnetBoot.test.ts",
     "test:disputes": "cross-env DATABASE_URL=postgresql://127.0.0.1:9/none ALLOW_IN_MEMORY_DB=true MOCK_STELLAR=false STELLAR_RPC_URL=http://127.0.0.1:47391 SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/disputes.test.ts"
   },

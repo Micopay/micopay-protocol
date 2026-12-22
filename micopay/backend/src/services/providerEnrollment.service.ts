@@ -18,6 +18,7 @@
 import db from "../db/schema.js";
 import { AppError, NotFoundError } from "../utils/errors.js";
 import { getEffectiveKycLevel } from "./kyc-gate.service.js";
+import { REQUIRED_PROVIDER_KYC_LEVEL, providerChecklist, type ReadinessItem } from "./providerRequirements.js";
 
 export type ProviderStatus =
   | "not_enrolled"
@@ -25,23 +26,7 @@ export type ProviderStatus =
   | "active"
   | "suspended";
 
-/**
- * Nivel de KYC general exigido para operar como agente. Configurable sin tocar
- * codigo; el suelo de 1 no es una preferencia de producto sino la regla
- * verificada: identificacion desde el primer peso en activos virtuales.
- */
-export const REQUIRED_PROVIDER_KYC_LEVEL = Math.max(
-  1,
-  parseInt(process.env.PROVIDER_REQUIRED_KYC_LEVEL || "1", 10) || 1,
-);
-
-export interface ReadinessItem {
-  /** Identificador estable para que la app no dependa del texto. */
-  key: "kyc" | "location" | "limits";
-  done: boolean;
-  /** Por que falta, cuando falta. */
-  detail: string | null;
-}
+export { REQUIRED_PROVIDER_KYC_LEVEL, type ReadinessItem } from "./providerRequirements.js";
 
 export interface ProviderReadiness {
   status: ProviderStatus;
@@ -101,55 +86,21 @@ function statusOf(user: UserRow): ProviderStatus {
   return (user.provider_status as ProviderStatus) ?? "not_enrolled";
 }
 
-/**
- * Solo el KYC general de MicoPay (Didit) habilita la Red. La aprobacion de
- * Etherfuse es para CETES/SPEI y no dice nada sobre manejar efectivo ajeno:
- * aceptarla aqui seria dar por verificada a una persona por un tramite distinto.
- */
-function kycSatisfied(user: UserRow): boolean {
-  // C0: el nivel vigente solo sale de sesiones aprobadas de Didit en el
-  // entorno de este backend, asi que ya es "de MicoPay" por construccion.
-  return user.effective_kyc_level >= REQUIRED_PROVIDER_KYC_LEVEL;
-}
-
 function buildItems(user: UserRow, config: ConfigRow | null): ReadinessItem[] {
-  const level = user.effective_kyc_level;
-
-  const kycDetail = (() => {
-    if (kycSatisfied(user)) return null;
-    if (user.kyc_provider && user.kyc_provider !== "didit" && level === 0) {
-      return `La verificacion de ${user.kyc_provider} no habilita Red MicoPay; falta la de MicoPay.`;
-    }
-    return `Se necesita verificacion de identidad nivel ${REQUIRED_PROVIDER_KYC_LEVEL} (actual: ${level}).`;
-  })();
-
-  const hasLocation =
-    config?.latitude !== null &&
-    config?.latitude !== undefined &&
-    config?.longitude !== null &&
-    config?.longitude !== undefined;
-
   // No basta con que HAYA numeros: los limites son NOT NULL con valores por
   // defecto y la base impide combinaciones incoherentes, asi que "tiene
   // limites" seria cierto siempre y la casilla no verificaria nada. Lo que se
   // exige es que la persona haya visto y guardado SUS terminos.
-  const hasLimits = !!config?.terms_confirmed_at;
-
-  return [
-    { key: "kyc", done: kycSatisfied(user), detail: kycDetail },
-    {
-      key: "location",
-      done: hasLocation,
-      detail: hasLocation ? null : "Falta la zona donde puedes entregar o recibir efectivo.",
-    },
-    {
-      key: "limits",
-      done: hasLimits,
-      detail: hasLimits
-        ? null
-        : "Revisa y confirma tu comision, tus montos minimo y maximo y tu tope diario.",
-    },
-  ];
+  return providerChecklist({
+    effectiveKycLevel: user.effective_kyc_level,
+    kycProvider: user.kyc_provider,
+    hasLocation:
+      config?.latitude !== null &&
+      config?.latitude !== undefined &&
+      config?.longitude !== null &&
+      config?.longitude !== undefined,
+    termsConfirmed: !!config?.terms_confirmed_at,
+  });
 }
 
 export async function getProviderReadiness(

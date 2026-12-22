@@ -8,6 +8,9 @@
  * Reglas (issue #16):
  * - Nada dice «Listo» si la cuenta esta borrada, suspendida o bloqueada, o si
  *   `provider_status` no es `active`.
+ * - Ni si ya no cumple el alta (T14): nivel de KYC vigente, zona y terminos,
+ *   con la misma regla que el alta (providerRequirements.ts). Un agente activo
+ *   cuya verificacion vencio no puede operar aunque su wallet este lista.
  * - Horizon caido → «No verificable», nunca «Listo».
  * - Activo que no es XLM sin emisor → «No verificable»: el codigo solo no
  *   distingue la trustline correcta de la de otro emisor.
@@ -21,6 +24,7 @@
  * La forma de la respuesta es `AgentReadiness` de micopay-admin (src/api/types.ts).
  */
 import { RELEASE_FEE_BUFFER_XLM, type HorizonAccount } from './receiverReadiness.service.js';
+import { REQUIRED_PROVIDER_KYC_LEVEL, providerChecklist, type ProviderFacts } from './providerRequirements.js';
 
 const BASE_RESERVE_XLM = 0.5;
 /** Comision de red de `lock` (mismo tope que `release`). */
@@ -56,6 +60,8 @@ export interface AgentAccountState {
   banned: boolean;
   /** `users.provider_status`. */
   providerStatus: string;
+  /** Lo que exige el alta, leido de la base: nivel vigente, zona y terminos. */
+  enrollment: ProviderFacts;
 }
 
 interface HorizonBalanceExt {
@@ -83,12 +89,44 @@ export interface EvaluateInput {
 
 const fmt = (n: number) => Math.max(0, n).toFixed(7);
 
-function accountBlock(a: AgentAccountState): string | null {
+function statusBlock(a: AgentAccountState): string | null {
   if (a.deleted) return 'Cuenta borrada';
   if (a.banned) return 'Cuenta bloqueada';
   if (a.suspended) return 'Cuenta suspendida';
   if (a.providerStatus !== 'active') return 'No es agente activo';
   return null;
+}
+
+/** Lo que falta del alta, en palabras de soporte (la lista del alta le habla al agente). */
+function enrollmentGaps(a: AgentAccountState): { kyc: string | null; profile: string | null } {
+  const missing = new Set(providerChecklist(a.enrollment).filter((i) => !i.done).map((i) => i.key));
+  const level = a.enrollment.effectiveKycLevel;
+  const kyc = !missing.has('kyc') ? null
+    : level > 0 ? `Nivel vigente ${level}; se exige ${REQUIRED_PROVIDER_KYC_LEVEL}`
+    : `Sin verificación de identidad vigente; se exige nivel ${REQUIRED_PROVIDER_KYC_LEVEL}`;
+  const parts = [missing.has('location') ? 'Falta la zona' : null, missing.has('limits') ? 'Faltan los términos' : null]
+    .filter((x): x is string => x !== null);
+  return { kyc, profile: parts.length ? parts.join('; ') : null };
+}
+
+/** El primer motivo que impide operar por la cuenta o el alta; `null` si no hay. */
+function accountBlock(a: AgentAccountState): string | null {
+  const status = statusBlock(a);
+  if (status) return status;
+  const gaps = enrollmentGaps(a);
+  if (gaps.kyc) return 'Identidad sin verificar o vencida';
+  if (gaps.profile) return 'Alta incompleta';
+  return null;
+}
+
+function micopayChecks(a: AgentAccountState): ReadinessCheck[] {
+  const status = statusBlock(a);
+  const gaps = enrollmentGaps(a);
+  return [
+    { key: 'micopay', label: 'Cuenta y alta en MicoPay', ok: status === null, detail: status },
+    { key: 'kyc', label: `Identidad vigente (nivel ${REQUIRED_PROVIDER_KYC_LEVEL})`, ok: gaps.kyc === null, detail: gaps.kyc },
+    { key: 'profile', label: 'Zona y términos de agente', ok: gaps.profile === null, detail: gaps.profile },
+  ];
 }
 
 export function evaluateAgentReadiness(input: EvaluateInput): AgentReadiness {
@@ -97,13 +135,7 @@ export function evaluateAgentReadiness(input: EvaluateInput): AgentReadiness {
   const issuer = isNative ? null : input.asset.issuer;
   const assetLabel = isNative ? 'XLM' : code;
   const block = accountBlock(input.account);
-
-  const micopayCheck: ReadinessCheck = {
-    key: 'micopay',
-    label: 'Cuenta y alta en MicoPay',
-    ok: block === null,
-    detail: block,
-  };
+  const accountChecks = micopayChecks(input.account);
 
   // ── Horizon no respondio, o falta el emisor del activo ──────────────────
   // Sin emisor no se puede saber si la trustline es la correcta: un activo con
@@ -120,7 +152,7 @@ export function evaluateAgentReadiness(input: EvaluateInput): AgentReadiness {
       headline: block ?? 'No verificable',
       perFlow: { cashout: { verdict: v, reason }, deposit: { verdict: v, reason } },
       checks: [
-        micopayCheck,
+        ...accountChecks,
         { key: 'account', label: 'Cuenta activa en la red', ok: null, detail: horizonDown ? 'Stellar no respondió' : null },
         { key: 'xlm', label: 'XLM para comisiones', ok: null, detail: null },
         ...(isNative ? [] : [
@@ -145,7 +177,7 @@ export function evaluateAgentReadiness(input: EvaluateInput): AgentReadiness {
       headline: block ?? 'No puede operar',
       perFlow: { cashout: { verdict: 'blocked', reason }, deposit: { verdict: 'blocked', reason } },
       checks: [
-        micopayCheck,
+        ...accountChecks,
         { key: 'account', label: 'Cuenta activa en la red', ok: false, detail: 'La cuenta no existe en la red' },
       ],
       action: block ? null : 'Fondear su wallet con XLM para activarla',
@@ -211,7 +243,7 @@ export function evaluateAgentReadiness(input: EvaluateInput): AgentReadiness {
 
   const required = Math.max(requiredCashout, requiredDeposit);
   const checks: ReadinessCheck[] = [
-    micopayCheck,
+    ...accountChecks,
     { key: 'account', label: 'Cuenta activa en la red', ok: true, detail: null },
     {
       key: 'xlm', label: 'XLM para comisiones', ok: xlmSpendable >= required,

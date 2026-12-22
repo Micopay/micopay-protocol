@@ -22,7 +22,8 @@
 import { createHash } from 'crypto';
 import { currentDiditEnvironment } from './didit.service.js';
 import { getEffectiveKyc } from './kyc-gate.service.js';
-import { getProviderReadiness } from './providerEnrollment.service.js';
+import { getProviderReadiness, REQUIRED_PROVIDER_KYC_LEVEL } from './providerEnrollment.service.js';
+import { config } from '../config.js';
 import {
   ATTENTION,
   PAGE_MAX,
@@ -61,11 +62,38 @@ export interface UserDetail extends UserSummary {
   kyc: {
     didit: { level: number | null; status: string | null; verifiedAt: string | null };
     etherfuse: { status: string | null; updatedAt: string | null };
+    /**
+     * Identidad verificada = nivel de Didit vigente mayor que 0 (sesión aprobada
+     * del entorno, sin vencer). El último trámite (`didit.status`) puede estar
+     * pendiente mientras otro sigue vigente; Etherfuse no cuenta aquí.
+     */
+    verified: boolean;
+    /** Cuándo vence el nivel vigente; null sin nivel. */
+    validUntil: string | null;
+    /** Lo que se exige para ser agente, aparte de la identidad de un cliente. */
+    agent: { requiredLevel: number; meetsLevel: boolean };
   };
   /** Operaciones por red. */
   tradeCount: Record<AdminNetwork, number>;
   attention: Record<AdminNetwork, number>;
+  /** Disputas abiertas donde la persona es compradora o vendedora, de las dos redes. */
+  openDisputes: OpenDispute[];
 }
+
+export interface OpenDispute {
+  id: string;
+  tradeId: string;
+  network: AdminNetwork;
+  reason: string | null;
+  openedAt: string;
+  /** Su lado en la operación. */
+  role: 'buyer' | 'seller';
+  /** La abrió esta persona; null si la disputa no guarda quién. */
+  openedByThisPerson: boolean | null;
+}
+
+/** Disputas abiertas que trae una ficha: las más recientes. */
+export const OPEN_DISPUTES_MAX = 20;
 
 export interface SearchResult {
   users: UserSummary[];
@@ -319,6 +347,36 @@ export async function getUserDetail(db: Reader, id: string): Promise<UserDetail 
     attention[r.network as AdminNetwork] = Number(r.attention);
   }
 
+  // Por la operación, no por quien la abrió: la otra parte también la tiene.
+  // Se filtra por estado de la disputa antes del límite, no por el caso de soporte.
+  const disputeRows = await db.getMany<{
+    id: string; trade_id: string; network: AdminNetwork; reason: string | null;
+    created_at: Date; opener_id: string | null; is_buyer: boolean;
+  }>(
+    `SELECT d.id, d.trade_id, t.network, d.reason, d.created_at, d.opener_id, (t.buyer_id = $1) AS is_buyer
+       FROM trade_disputes d
+       JOIN trades t ON t.id = d.trade_id
+      WHERE d.status = 'open'
+        AND (t.buyer_id = $1 OR t.seller_id = $1)
+        AND t.network IN ('public', 'testnet')
+      ORDER BY d.created_at DESC, d.id
+      LIMIT ${OPEN_DISPUTES_MAX}`,
+    [id],
+  );
+  const openDisputes: OpenDispute[] = disputeRows.map((d) => ({
+    id: String(d.id),
+    tradeId: d.trade_id,
+    network: d.network,
+    reason: d.reason ?? null,
+    openedAt: iso(d.created_at)!,
+    role: d.is_buyer ? 'buyer' : 'seller',
+    openedByThisPerson: d.opener_id == null ? null : d.opener_id === id,
+  }));
+
+  const validUntil = kyc.level > 0 && kyc.verifiedAt
+    ? new Date(new Date(kyc.verifiedAt).getTime() + config.kycLevelExpiryDays * 86_400_000).toISOString()
+    : null;
+
   return {
     ...summary,
     email: row.email ?? null,
@@ -338,8 +396,12 @@ export async function getUserDetail(db: Reader, id: string): Promise<UserDetail 
         status: etherfuseStatus(row.etherfuse_kyc_status),
         updatedAt: iso(row.etherfuse_kyc_updated_at),
       },
+      verified: kyc.level > 0,
+      validUntil,
+      agent: { requiredLevel: REQUIRED_PROVIDER_KYC_LEVEL, meetsLevel: kyc.level >= REQUIRED_PROVIDER_KYC_LEVEL },
     },
     tradeCount,
     attention,
+    openDisputes,
   };
 }
