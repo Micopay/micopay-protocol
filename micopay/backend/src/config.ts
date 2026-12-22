@@ -373,7 +373,6 @@ export const config = {
   cancelCooldownMs: parseInt(process.env.CANCEL_COOLDOWN_MS || '300000', 10),
   merchantCancelPauseThreshold: parseInt(process.env.MERCHANT_CANCEL_PAUSE_THRESHOLD || '5', 10),
   merchantDisputePauseThreshold: parseInt(process.env.MERCHANT_DISPUTE_PAUSE_THRESHOLD || '3', 10),
-  adminApiKey: process.env.ADMIN_API_KEY || '',
 
   // Consola de administración (A4, Micopay/micopay-admin#5). Sin estos dos
   // valores /api/admin niega todo: nunca queda abierta por falta de config.

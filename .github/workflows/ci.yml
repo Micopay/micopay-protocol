@@ -53,6 +53,9 @@ jobs:
         run: npm run build
       - name: Migraciones contra PostgreSQL — BLOQUEANTE
         run: npm run migrate
+      - name: Tests de acceso a /admin (PostgreSQL real) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:admin-access
       - name: Tests de withTransaction (A1, PostgreSQL real) — BLOQUEANTE
         run: npm run test:with-transaction
       - name: Tests del esquema de casos (A10, PostgreSQL real) — BLOQUEANTE

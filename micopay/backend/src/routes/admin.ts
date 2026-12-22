@@ -1,44 +1,12 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { config, type KycOperationType } from '../config.js';
+import type { KycOperationType } from '../config.js';
 import { pauseUser, unpauseUser } from '../services/abuse.service.js';
 import { getKycAuditTrail, type GateDecision } from '../services/kyc-gate.service.js';
 import { generateMonthlyFiling } from '../services/compliance.service.js';
 import { listAdminDisputes } from '../services/admin.service.js';
-import { AppError, AuthError, NotFoundError } from '../utils/errors.js';
+import { AppError, NotFoundError } from '../utils/errors.js';
+import { adminMiddleware } from '../middleware/auth.middleware.js';
 import db, { rowNetwork } from '../db/schema.js';
-
-async function assertAdminAccess(request: FastifyRequest, reply: FastifyReply) {
-  // Check ADMIN_API_KEY if present in headers
-  const apiKey =
-    (request.headers['x-admin-api-key'] as string) ||
-    (request.headers.authorization?.startsWith('Bearer ')
-      ? request.headers.authorization.slice(7)
-      : '');
-
-  if (config.adminApiKey && apiKey === config.adminApiKey) {
-    return;
-  }
-
-  // Fallback to JWT admin check
-  try {
-    await request.jwtVerify();
-    const { id } = request.user as { id: string };
-    const user = await db.getOne<{ is_admin?: boolean }>(
-      'SELECT is_admin FROM users WHERE id = $1',
-      [id],
-    );
-
-    if (user?.is_admin) {
-      return;
-    }
-  } catch {}
-
-  throw new AuthError(
-    'ADMIN_UNAUTHORIZED',
-    'No autorizado para esta acción.',
-    'Invalid or missing admin credentials or API key',
-  );
-}
 
 function parseRangeDate(value: string | undefined, fallback: Date): Date {
   if (!value) return fallback;
@@ -57,8 +25,11 @@ function isWithinRange(value: string | null | undefined, start: Date, end: Date)
 }
 
 export async function adminRoutes(app: FastifyInstance) {
-  app.addHook('preHandler', async (request, reply) => {
-    await assertAdminAccess(request, reply);
+  // Todas las rutas de este plugin pasan por la política completa de admin,
+  // en onRequest: antes de validar el cuerpo o tocar cualquier otra cosa.
+  app.addHook('onRequest', async (request, reply) => {
+    await adminMiddleware(request, reply);
+    if (reply.sent) return reply;
   });
 
   /**
@@ -114,7 +85,7 @@ export async function adminRoutes(app: FastifyInstance) {
     const user = await db.getOne('SELECT id FROM users WHERE id = $1', [id]);
     if (!user) throw new NotFoundError('USER_NOT_FOUND', 'Usuario no encontrado', `User ${id}`);
 
-    await pauseUser(id, reason || 'admin_suspend', null);
+    await pauseUser(id, reason || 'admin_suspend', request.user.id);
     return { ok: true, user_id: id, status: 'suspended' };
   });
 
@@ -142,7 +113,7 @@ export async function adminRoutes(app: FastifyInstance) {
     const user = await db.getOne('SELECT id FROM users WHERE id = $1', [id]);
     if (!user) throw new NotFoundError('USER_NOT_FOUND', 'Usuario no encontrado', `User ${id}`);
 
-    await unpauseUser(id, null);
+    await unpauseUser(id, request.user.id);
     return { ok: true, user_id: id, status: 'active' };
   });
 
