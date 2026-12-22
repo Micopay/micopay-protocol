@@ -14,6 +14,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { consoleDb as db, consoleWrite } from '../db/consoleDb.js';
 import { decodeCursor, listTrades, type AdminNetwork, type TradeFilter } from '../services/adminTrades.service.js';
 import { getUserDetail, listUsers, search, searchKind, userExists } from '../services/adminUsers.service.js';
+import { resolveOwnNetwork, servesRow } from './consoleNetwork.js';
 import type { StaffMember } from '../services/staff.service.js';
 import { addNote, listActivity, listNotes, NOTE_MAX, recordActivity } from '../services/consoleActivity.service.js';
 
@@ -52,7 +53,9 @@ export async function adminUsersRoutes(app: FastifyInstance) {
     const q = ((request.query as Record<string, string | undefined>).q ?? '').trim();
     if (!q) return badRequest(reply, 'Escribe qué buscar.');
     if (q.length > QUERY_MAX) return badRequest(reply, 'La búsqueda es demasiado larga.');
-    const result = await search(db, q);
+    const found = await search(db, q);
+    // Una operación de otra red no existe para esta consola (T7).
+    const result = { ...found, trades: found.trades.filter((t) => servesRow(t.network)) };
     await logSearch(request.staff!, q, result.users.length + result.trades.length);
     return result;
   });
@@ -107,10 +110,8 @@ export async function adminUsersRoutes(app: FastifyInstance) {
     const query = request.query as Record<string, string | undefined>;
     if (!UUID.test(id)) return notFound(reply);
 
-    // Una persona puede operar en las dos redes: la lista siempre es de una sola.
-    const network: AdminNetwork | null =
-      query.network === undefined || query.network === '' ? 'public'
-        : query.network === 'public' || query.network === 'testnet' ? query.network : null;
+    // Una persona puede operar en las dos redes; esta consola ve la de su proceso.
+    const network: AdminNetwork | null = resolveOwnNetwork(query.network);
     if (!network) return badRequest(reply, 'Red no válida.');
     const filter = (query.filter ?? 'all') as TradeFilter;
     if (!FILTERS.includes(filter)) return badRequest(reply, 'Filtro no válido.');

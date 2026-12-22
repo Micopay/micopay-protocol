@@ -133,9 +133,13 @@ async function main() {
     deepStrictEqual(disc.user, { id: client, username: `cliente_${RUN}` });
     ok(pubCases.some((c) => c.id === `claim:${tClaim}`), 'el reclamo aparece');
     ok(!pubCases.some((c) => c.tradeId === tTest), 'testnet no sale en public');
-    ok((await get('/cases?network=testnet')).json().items.some((c: any) => c.id === `discrepancy:${tTest}`));
+    deepStrictEqual((await get('/cases')).json().items.map((c: any) => c.id), pubCases.map((c) => c.id), 'sin red = la del proceso');
+    // T7: este proceso es de mainnet. Un caso de testnet no existe aquí, ni para leerlo ni para tomarlo.
+    strictEqual((await get('/cases?network=testnet')).statusCode, 400);
+    strictEqual((await post(`/cases/discrepancy:${tTest}/take`, {})).statusCode, 404);
+    strictEqual((await get(`/trades/${tTest}`)).statusCode, 404);
     strictEqual((await get('/cases?network=otra')).statusCode, 400);
-    console.log('  ✓ los casos se derivan de sus fuentes, por red, sin mezclar');
+    console.log('  ✓ los casos se derivan de sus fuentes, solo de la red del proceso');
 
     const tradesBefore = await db.getMany('SELECT * FROM trades WHERE id = ANY($1) ORDER BY id', [[tPub, tClaim]]);
     const claimsBefore = await db.getMany('SELECT * FROM trade_cash_claims WHERE trade_id = $1', [tClaim]);

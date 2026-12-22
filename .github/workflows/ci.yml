@@ -66,6 +66,10 @@ jobs:
       - name: Tests de /api/admin con Cloudflare Access (A4, PostgreSQL real) — BLOQUEANTE
         timeout-minutes: 5
         run: npm run test:admin-console-auth
+      # T7: la consola de testnet solo existe con toda su configuración propia.
+      - name: Tests del arranque de la consola de testnet — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:testnet-console-boot
       - name: Tests de las rutas de datos de la consola — BLOQUEANTE
         timeout-minutes: 5
         run: npm run test:admin-console-data
@@ -99,6 +103,13 @@ jobs:
         env:
           ADMIN_DATABASE_URL: postgresql://micopay:micopay@localhost:5432/postgres
         run: npm run test:admin-trades-pg
+      # Conciliación con la cadena (E2). La prueba usa la base en memoria: con
+      # la del job choca con filas de otras pruebas. Un puerto cerrado la hace
+      # caer a memoria después de los reintentos de conexión (~20 s).
+      - name: Tests de la conciliación con la cadena — BLOQUEANTE
+        env:
+          DATABASE_URL: postgresql://micopay:micopay@127.0.0.1:1/none
+        run: npm run test:reconciliation
       # Plan de testnet, criterio 1 para abrir 1C: el SQL del corte sobre el
       # esquema real, con el pool de pg conectado como cada login.
       - name: Tests del aislamiento por red (corte 1C, RLS) — BLOQUEANTE

@@ -37,6 +37,7 @@ import { adminTradesRoutes, adminAgentsRoutes } from './adminConsoleData.js';
 import { adminUsersRoutes } from './adminConsoleUsers.js';
 import { adminCasesRoutes } from './adminConsoleCases.js';
 import { linkPendingStaff, type StaffMember } from '../services/staff.service.js';
+import { processNetwork } from './consoleNetwork.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -181,6 +182,8 @@ export async function adminConsoleRoutes(app: FastifyInstance, opts: AdminConsol
       name: staff.name,
       email: staff.email,
       permissions: [...MVP_PERMISSIONS],
+      // T7: la red de esta consola. La pantalla la muestra y no ofrece otra.
+      network: processNetwork(),
     };
   });
 

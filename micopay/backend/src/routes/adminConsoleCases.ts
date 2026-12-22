@@ -24,6 +24,7 @@ import {
   type CloseReason,
 } from '../services/supportCases.service.js';
 import { CASE_KINDS, type CaseKind } from '../services/supportCases.rules.js';
+import { processNetwork, resolveOwnNetwork } from './consoleNetwork.js';
 
 function badRequest(reply: FastifyReply, message: string) {
   return reply.status(400).send({ message });
@@ -32,8 +33,8 @@ function badRequest(reply: FastifyReply, message: string) {
 export async function adminCasesRoutes(app: FastifyInstance) {
   app.get('/cases', async (request, reply) => {
     const q = request.query as Record<string, string | undefined>;
-    const network = q.network === undefined || q.network === '' ? 'public' : q.network;
-    if (network !== 'public' && network !== 'testnet') return badRequest(reply, 'Red no válida.');
+    const network = resolveOwnNetwork(q.network);
+    if (!network) return badRequest(reply, 'Red no válida.');
     if (q.kind && !CASE_KINDS.includes(q.kind as CaseKind)) return badRequest(reply, 'Tipo no válido.');
     if (q.status && !CASE_STATUSES.includes(q.status as CaseStatus)) return badRequest(reply, 'Estado no válido.');
     return listCases(db, {
@@ -52,7 +53,8 @@ export async function adminCasesRoutes(app: FastifyInstance) {
     write: (tx: TxClient, current: CaseItem) => Promise<void>,
   ) {
     const current = await getCase(db, id);
-    if (!current) return reply.status(404).send({ message: 'No existe.' });
+    // Un caso de otra red no existe para este backend (T7).
+    if (!current || current.network !== processNetwork()) return reply.status(404).send({ message: 'No existe.' });
     try {
       await consoleWrite((tx) => write(tx, current));
     } catch (err) {
