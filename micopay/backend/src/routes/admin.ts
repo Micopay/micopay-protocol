@@ -3,7 +3,7 @@ import { config, type KycOperationType } from '../config.js';
 import { pauseUser, unpauseUser } from '../services/abuse.service.js';
 import { getKycAuditTrail, type GateDecision } from '../services/kyc-gate.service.js';
 import { generateMonthlyFiling } from '../services/compliance.service.js';
-import { listAdminDisputes, resolveAdminDispute } from '../services/admin.service.js';
+import { listAdminDisputes } from '../services/admin.service.js';
 import { AppError, AuthError, NotFoundError } from '../utils/errors.js';
 import db, { rowNetwork } from '../db/schema.js';
 
@@ -91,45 +91,16 @@ export async function adminRoutes(app: FastifyInstance) {
 
   /**
    * POST /admin/disputes/:id/resolve
-   * Admin resolution action: refund buyer, release to seller, or ban a party.
-   * Closes the dispute, updates trade status accordingly, and logs audit entries.
+   * Desactivada: soporte no mueve fondos ni cambia el estado de una operación.
+   * Responde 503 sin leer ni escribir nada. El seguimiento de casos va en /api/admin.
    */
-  app.post('/admin/disputes/:id/resolve', {
-    schema: {
-      body: {
-        type: 'object',
-        required: ['resolution'],
-        properties: {
-          resolution: {
-            type: 'string',
-            enum: ['refund_buyer', 'release_seller', 'ban_party', 'ban_buyer', 'ban_seller', 'buyer_wins', 'seller_wins'],
-          },
-          note: { type: 'string' },
-          ban_target: { type: 'string' },
-          outcome: { type: 'string', enum: ['refund_buyer', 'release_seller'] },
-        },
-        additionalProperties: false,
-      },
-    },
-  }, async (request) => {
-    const { id } = request.params as { id: string };
-    const { resolution, note, ban_target, outcome } = request.body as {
-      resolution: string;
-      note?: string;
-      ban_target?: string;
-      outcome?: 'refund_buyer' | 'release_seller';
-    };
-
-    const adminUserId = request.user?.id || 'admin';
-
-    return resolveAdminDispute({
-      disputeIdOrTradeId: id,
-      adminUserId,
-      resolution,
-      note,
-      banTarget: ban_target,
-      outcome,
-    });
+  app.post('/admin/disputes/:id/resolve', async () => {
+    throw new AppError(
+      'DISPUTE_RESOLUTION_DISABLED',
+      'La resolución de disputas desde el panel está desactivada.',
+      'Admin dispute resolution is disabled',
+      503,
+    );
   });
 
   /**
