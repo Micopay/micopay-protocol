@@ -64,6 +64,7 @@
     "test:etherfuse-jwks": "node --import tsx src/tests/etherfuseJwks.test.ts",
     "test:etherfuse-v2-webhook": "node --import tsx src/tests/etherfuseV2WebhookSig.test.ts",
     "test:clabe": "cross-env ALLOW_IN_MEMORY_DB=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/clabe.test.ts",
+    "test:admin-access": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminAccess.test.ts",
     "test:stellar-dex": "node --import tsx src/tests/stellarDex.test.ts",
     "test:escrow-network-check": "node --import tsx src/tests/escrowNetworkCheck.test.ts",
     "test:lock-attempt": "cross-env SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/lockAttempt.test.ts",
@@ -86,7 +87,9 @@
     "test:admin-console-users": "cross-env STELLAR_NETWORK=PUBLIC MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleUsers.test.ts",
     "test:admin-console-writes": "cross-env STELLAR_NETWORK=PUBLIC MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleWrites.test.ts",
     "test:admin-console-auth": "cross-env MOCK_STELLAR=true SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/adminConsoleAuth.test.ts",
-    "test:testnet-console-boot": "node --import tsx src/tests/testnetConsoleBoot.test.ts"
+    "test:testnet-console-boot": "node --import tsx src/tests/testnetConsoleBoot.test.ts",
+    "test:testnet-boot": "node --import tsx src/tests/testnetBoot.test.ts",
+    "test:disputes": "cross-env DATABASE_URL=postgresql://127.0.0.1:9/none ALLOW_IN_MEMORY_DB=true MOCK_STELLAR=false STELLAR_RPC_URL=http://127.0.0.1:47391 SECRET_ENCRYPTION_KEY=0000000000000000000000000000000000000000000000000000000000000000 node --import tsx src/tests/disputes.test.ts"
   },
   "dependencies": {
     "@fastify/cors": "^8.5.0",

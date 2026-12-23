@@ -1,44 +1,12 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { config, type KycOperationType } from '../config.js';
+import type { KycOperationType } from '../config.js';
 import { pauseUser, unpauseUser } from '../services/abuse.service.js';
 import { getKycAuditTrail, type GateDecision } from '../services/kyc-gate.service.js';
 import { generateMonthlyFiling } from '../services/compliance.service.js';
-import { listAdminDisputes, resolveAdminDispute } from '../services/admin.service.js';
-import { AppError, AuthError, NotFoundError } from '../utils/errors.js';
+import { listAdminDisputes } from '../services/admin.service.js';
+import { AppError, NotFoundError, ValidationError } from '../utils/errors.js';
+import { adminMiddleware } from '../middleware/auth.middleware.js';
 import db, { rowNetwork } from '../db/schema.js';
-
-async function assertAdminAccess(request: FastifyRequest, reply: FastifyReply) {
-  // Check ADMIN_API_KEY if present in headers
-  const apiKey =
-    (request.headers['x-admin-api-key'] as string) ||
-    (request.headers.authorization?.startsWith('Bearer ')
-      ? request.headers.authorization.slice(7)
-      : '');
-
-  if (config.adminApiKey && apiKey === config.adminApiKey) {
-    return;
-  }
-
-  // Fallback to JWT admin check
-  try {
-    await request.jwtVerify();
-    const { id } = request.user as { id: string };
-    const user = await db.getOne<{ is_admin?: boolean }>(
-      'SELECT is_admin FROM users WHERE id = $1',
-      [id],
-    );
-
-    if (user?.is_admin) {
-      return;
-    }
-  } catch {}
-
-  throw new AuthError(
-    'ADMIN_UNAUTHORIZED',
-    'No autorizado para esta acción.',
-    'Invalid or missing admin credentials or API key',
-  );
-}
 
 function parseRangeDate(value: string | undefined, fallback: Date): Date {
   if (!value) return fallback;
@@ -57,8 +25,11 @@ function isWithinRange(value: string | null | undefined, start: Date, end: Date)
 }
 
 export async function adminRoutes(app: FastifyInstance) {
-  app.addHook('preHandler', async (request, reply) => {
-    await assertAdminAccess(request, reply);
+  // Todas las rutas de este plugin pasan por la política completa de admin,
+  // en onRequest: antes de validar el cuerpo o tocar cualquier otra cosa.
+  app.addHook('onRequest', async (request, reply) => {
+    await adminMiddleware(request, reply);
+    if (reply.sent) return reply;
   });
 
   /**
@@ -91,45 +62,16 @@ export async function adminRoutes(app: FastifyInstance) {
 
   /**
    * POST /admin/disputes/:id/resolve
-   * Admin resolution action: refund buyer, release to seller, or ban a party.
-   * Closes the dispute, updates trade status accordingly, and logs audit entries.
+   * Desactivada: soporte no mueve fondos ni cambia el estado de una operación.
+   * Responde 503 sin leer ni escribir nada. El seguimiento de casos va en /api/admin.
    */
-  app.post('/admin/disputes/:id/resolve', {
-    schema: {
-      body: {
-        type: 'object',
-        required: ['resolution'],
-        properties: {
-          resolution: {
-            type: 'string',
-            enum: ['refund_buyer', 'release_seller', 'ban_party', 'ban_buyer', 'ban_seller', 'buyer_wins', 'seller_wins'],
-          },
-          note: { type: 'string' },
-          ban_target: { type: 'string' },
-          outcome: { type: 'string', enum: ['refund_buyer', 'release_seller'] },
-        },
-        additionalProperties: false,
-      },
-    },
-  }, async (request) => {
-    const { id } = request.params as { id: string };
-    const { resolution, note, ban_target, outcome } = request.body as {
-      resolution: string;
-      note?: string;
-      ban_target?: string;
-      outcome?: 'refund_buyer' | 'release_seller';
-    };
-
-    const adminUserId = request.user?.id || 'admin';
-
-    return resolveAdminDispute({
-      disputeIdOrTradeId: id,
-      adminUserId,
-      resolution,
-      note,
-      banTarget: ban_target,
-      outcome,
-    });
+  app.post('/admin/disputes/:id/resolve', async () => {
+    throw new AppError(
+      'DISPUTE_RESOLUTION_DISABLED',
+      'La resolución de disputas desde el panel está desactivada.',
+      'Admin dispute resolution is disabled',
+      503,
+    );
   });
 
   /**
@@ -143,7 +85,7 @@ export async function adminRoutes(app: FastifyInstance) {
     const user = await db.getOne('SELECT id FROM users WHERE id = $1', [id]);
     if (!user) throw new NotFoundError('USER_NOT_FOUND', 'Usuario no encontrado', `User ${id}`);
 
-    await pauseUser(id, reason || 'admin_suspend', null);
+    await pauseUser(id, reason || 'admin_suspend', request.user.id);
     return { ok: true, user_id: id, status: 'suspended' };
   });
 
@@ -171,7 +113,7 @@ export async function adminRoutes(app: FastifyInstance) {
     const user = await db.getOne('SELECT id FROM users WHERE id = $1', [id]);
     if (!user) throw new NotFoundError('USER_NOT_FOUND', 'Usuario no encontrado', `User ${id}`);
 
-    await unpauseUser(id, null);
+    await unpauseUser(id, request.user.id);
     return { ok: true, user_id: id, status: 'active' };
   });
 
@@ -412,10 +354,14 @@ export async function adminRoutes(app: FastifyInstance) {
     const numericMonth = month !== undefined ? Number(month) : NaN;
 
     if (isNaN(numericYear) || isNaN(numericMonth) || numericMonth < 1 || numericMonth > 12) {
-      throw new Error('year and month (1-12) are required in body');
+      throw new ValidationError(
+        'INVALID_FILING_PERIOD',
+        'Indica el año y el mes (1 a 12).',
+        'year and month (1-12) are required in body',
+      );
     }
 
-    const filing = await generateMonthlyFiling(numericYear, numericMonth);
+    const filing = await generateMonthlyFiling(numericYear, numericMonth, request.user.id);
     return { success: true, filing };
   });
 }

@@ -1,6 +1,7 @@
 import { strictEqual, ok } from "assert";
 import { randomUUID } from "crypto";
 import Fastify from "fastify";
+import fastifyJwt from "@fastify/jwt";
 import db from "../db/schema.js";
 import { config } from "../config.js";
 import { adminRoutes } from "../routes/admin.js";
@@ -47,10 +48,15 @@ async function seedTrade(input: {
 }
 
 async function testOverviewAnalytics() {
-  Object.assign(config, { adminApiKey: "test-admin-key" });
-
+  // /admin solo acepta la sesión de una cuenta admin activa (ver adminAccess.test.ts).
   const app = Fastify();
+  await app.register(fastifyJwt, { secret: config.jwtSecret });
   await app.register(adminRoutes);
+  const admin = await db.getOne<{ id: string }>(
+    `INSERT INTO users (stellar_address, username, is_admin) VALUES ($1, $2, true) RETURNING id`,
+    [`GADMIN${randomUUID().replace(/-/g, "").toUpperCase()}`.slice(0, 56), `admin_${randomUUID().slice(0, 8)}`],
+  );
+  const adminToken = app.jwt.sign({ id: admin!.id, stellar_address: "GADMIN" });
 
   const merchant1 = await seedUser("merchant_alpha", "2026-06-01T10:00:00.000Z", true);
   const merchant2 = await seedUser("merchant_beta", "2025-01-01T10:00:00.000Z", true);
@@ -81,7 +87,8 @@ async function testOverviewAnalytics() {
     sellerId: merchant2,
     buyerId: buyer,
     amountMxn: 100,
-    status: "disputed",
+    // Fuera del rango pedido: no cuenta. (`disputed` no es un estado que la base acepte.)
+    status: "pending",
     createdAt: "2026-07-02T10:00:00.000Z",
     completedAt: null,
   });
@@ -89,7 +96,7 @@ async function testOverviewAnalytics() {
   const res = await app.inject({
     method: "GET",
     url: "/admin/analytics/overview?from=2026-06-01T00:00:00.000Z&to=2026-06-30T23:59:59.999Z&active_merchant_window_days=30",
-    headers: { "x-admin-api-key": "test-admin-key" },
+    headers: { authorization: `Bearer ${adminToken}` },
   });
 
   strictEqual(res.statusCode, 200, "analytics endpoint should respond with 200");

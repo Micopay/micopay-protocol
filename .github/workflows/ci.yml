@@ -53,6 +53,9 @@ jobs:
         run: npm run build
       - name: Migraciones contra PostgreSQL — BLOQUEANTE
         run: npm run migrate
+      - name: Tests de acceso a /admin (PostgreSQL real) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:admin-access
       - name: Tests de withTransaction (A1, PostgreSQL real) — BLOQUEANTE
         run: npm run test:with-transaction
       - name: Tests del esquema de casos (A10, PostgreSQL real) — BLOQUEANTE
@@ -119,6 +122,11 @@ jobs:
         run: npm run test:rls-1c-pg
       - name: Tests del mapa de agentes — BLOQUEANTE
         run: npm run test:agent-map
+      - name: Tests de disputas — BLOQUEANTE
+        run: npm run test:disputes
+      - name: Tests de arranque por red (testnet sin /admin) — BLOQUEANTE
+        timeout-minutes: 5
+        run: npm run test:testnet-boot
       # C0: el nivel de KYC sale de las sesiones de Didit del entorno del
       # backend. Los locks del webhook y la caché necesitan PostgreSQL real.
       - name: Tests del nivel de KYC por entorno (C0) — BLOQUEANTE

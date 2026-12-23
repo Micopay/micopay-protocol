@@ -1,5 +1,6 @@
 import db, { rowNetwork } from '../db/schema.js';
 import { config } from '../config.js';
+import { logAuditEvent } from './audit.service.js';
 import pino from 'pino';
 
 const logger = pino({ name: 'compliance.service' });
@@ -121,8 +122,12 @@ export async function aggregateMonthlyOperations(year: number, month: number): P
 /**
  * Generates the monthly report (or zero-report) and records it to compliance_filings_net,
  * con la red de este backend (plan de testnet, §2.3).
+ *
+ * `actorUserId`: el operador que lo pidió desde /admin. Entonces el informe y
+ * su evento de auditoría se guardan juntos o ninguno. El job programado no lo
+ * pasa: no se atribuye a una persona.
  */
-export async function generateMonthlyFiling(year: number, month: number): Promise<any> {
+export async function generateMonthlyFiling(year: number, month: number, actorUserId?: string): Promise<any> {
   const periodStart = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0));
   const periodEnd = new Date(Date.UTC(year, month, 1, 0, 0, 0, 0));
 
@@ -140,12 +145,24 @@ export async function generateMonthlyFiling(year: number, month: number): Promis
     records,
   };
 
-  const [filing] = await db.getMany(
-    `INSERT INTO compliance_filings_net (network, period_start, period_end, filing_type, report_data, is_zero_report)
-     VALUES ($5, $1, $2, 'monthly_sat', $3, $4)
-     RETURNING *`,
-    [periodStart.toISOString(), periodEnd.toISOString(), reportData, isZeroReport, rowNetwork()]
-  );
+  const filing = await db.withTransaction(async (tx) => {
+    const [row] = await tx.getMany(
+      `INSERT INTO compliance_filings_net (network, period_start, period_end, filing_type, report_data, is_zero_report)
+       VALUES ($5, $1, $2, 'monthly_sat', $3, $4)
+       RETURNING *`,
+      [periodStart.toISOString(), periodEnd.toISOString(), reportData, isZeroReport, rowNetwork()]
+    );
+    if (actorUserId) {
+      await logAuditEvent({
+        action: 'admin.compliance.filing_generated',
+        actorUserId,
+        entityType: 'compliance_filing',
+        entityId: String(row.id),
+        details: { period: reportData.period, is_zero_report: isZeroReport },
+      }, tx);
+    }
+    return row;
+  });
 
   logger.info(
     { period: reportData.period, isZeroReport, recordsCount: records.length },

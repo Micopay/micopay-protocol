@@ -201,26 +201,36 @@ async function testDbLoginMustMatchNetwork() {
 }
 
 async function testComplianceTriggerIsMainnetOnly() {
-  Object.assign(config, { adminApiKey: "test-admin-key" });
   const app = Fastify();
   app.setErrorHandler((err, _req, reply) => {
     const status = err instanceof AppError ? err.httpStatus : 500;
     reply.status(status).send({ code: (err as AppError).code ?? "ERR" });
   });
+  await app.register(fastifyJwt, { secret: "fase2-test-secret" });
   await app.register(adminRoutes);
+  // /admin ya no acepta la llave compartida: entra un admin activo con su sesión.
+  const admin = await db.getOne<{ id: string }>(
+    `INSERT INTO users (stellar_address, username, is_admin, is_suspended)
+     VALUES ($1, $2, true, false) RETURNING id`,
+    ["GFASE2ADMINADDRESS", "fase2_admin"],
+  );
+  const token = app.jwt.sign({ id: admin!.id, stellar_address: "GFASE2ADMINADDRESS" });
 
   const original = config.stellarNetwork;
   try {
     Object.assign(config, { stellarNetwork: "TESTNET" });
-    const r = await app.inject({
-      method: "POST",
-      url: "/admin/compliance/filings/trigger",
-      headers: { "x-admin-api-key": "test-admin-key" },
-      payload: { year: 2026, month: 11 },
-    });
+    const trigger = (headers: Record<string, string>) =>
+      app.inject({
+        method: "POST",
+        url: "/admin/compliance/filings/trigger",
+        headers,
+        payload: { year: 2026, month: 11 },
+      });
+    const r = await trigger({ authorization: `Bearer ${token}` });
     strictEqual(r.statusCode, 409, "testnet no genera informes");
     strictEqual(r.json().code, "COMPLIANCE_MAINNET_ONLY");
-    console.log("  ✓ la ruta manual de informes se niega en testnet");
+    strictEqual((await trigger({ "x-admin-api-key": "test-admin-key" })).statusCode, 401, "la llave vieja ya no entra");
+    console.log("  ✓ la ruta manual de informes se niega en testnet (y la llave vieja ya no entra)");
   } finally {
     Object.assign(config, { stellarNetwork: original });
     await app.close();
