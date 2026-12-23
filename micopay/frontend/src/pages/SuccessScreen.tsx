@@ -12,6 +12,17 @@ const tr = (key: string, options?: Record<string, unknown>) => i18n.t(key, optio
 const displayLocale = () => (i18n.language === 'en' ? 'en-US' : 'es-MX');
 
 /**
+ * UX-1: etiqueta traducida del estado de la operación para el recibo.
+ * Un valor desconocido cae en un "desconocido" traducido, nunca en el
+ * valor crudo del servidor ni en la clave.
+ */
+export function receiptStatusLabel(status: string): string {
+  const key = `home.status.${status.toLowerCase()}`;
+  const label = tr(key);
+  return label === key ? tr('home.status.unknown') : label;
+}
+
+/**
  * WP-D: el recibo, con datos del servidor. Lo que no llega es `null` y la
  * pantalla lo oculta; nunca se rellena con estado local ni con porcentajes.
  */
@@ -250,7 +261,7 @@ const SuccessScreen = ({ type, trade, viewerId, agentName, onHome }: SuccessScre
 
                 <div className="flex justify-between items-center">
                     <span className="text-on-surface-variant text-xs">{t('success.status')}</span>
-                    <span className="text-xs font-semibold text-on-surface capitalize">{trade.status}</span>
+                    <span className="text-xs font-semibold text-on-surface">{receiptStatusLabel(trade.status)}</span>
                 </div>
 
                 {lockTxHash && (
