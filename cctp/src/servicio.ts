@@ -23,27 +23,34 @@ type Estado = 'esperando' | 'quemado' | 'atestado' | 'llego' | 'accion' | 'esper
 interface Envio {
   id: Hex; red: ClaveRed; destino: string; tx: Hash; estado: Estado; creado: number;
   stellarTx?: string | null; neto7?: string; detalle?: string;
+  /** Enlace de pago al que corresponde, si vino de uno. */
+  cobro?: Hex;
 }
+/** Un enlace de pago: a que cuenta va y cuanto se pidio (6 decimales). */
+interface Cobro { id: Hex; destino: string; neto6: string; usuario: string; creado: number }
 
 const PUERTO = Number(process.env.PORT ?? 3010);
 const ORIGENES = (process.env.ORIGENES ?? 'http://localhost:5181').split(',').map((o) => o.trim());
 const LLAVES = process.env.CCTP_LLAVES ?? join(homedir(), '.micopay-cctp', 'testnet.json');
 const DIR = process.env.CCTP_DATOS ?? join(import.meta.dirname, '..', 'data');
 const ARCHIVO = join(DIR, 'envios.json');
+const ARCHIVO_COBROS = join(DIR, 'cobros.json');
 const MINIMO = 500_000n; // 0.5 USDC: cada entrega le cuesta XLM al servicio
 const MAX_DIA = 200;
 const MAX_IP_HORA = 20;
 const LIMITE_SIN_RECIBO_MS = 30 * 60_000;
 
 const relayer = Keypair.fromSecret((JSON.parse(readFileSync(LLAVES, 'utf8')) as { relayer: string }).relayer);
-const envios = new Map<string, Envio>(
-  existsSync(ARCHIVO) ? (JSON.parse(readFileSync(ARCHIVO, 'utf8')) as Envio[]).map((e) => [e.id, e]) : [],
-);
-function guardar() {
+const cargar = <T extends { id: string }>(archivo: string) =>
+  new Map<string, T>(existsSync(archivo) ? (JSON.parse(readFileSync(archivo, 'utf8')) as T[]).map((x) => [x.id, x]) : []);
+function escribir(archivo: string, datos: Map<string, unknown>) {
   mkdirSync(DIR, { recursive: true });
-  writeFileSync(`${ARCHIVO}.tmp`, JSON.stringify([...envios.values()], null, 2));
-  renameSync(`${ARCHIVO}.tmp`, ARCHIVO);
+  writeFileSync(`${archivo}.tmp`, JSON.stringify([...datos.values()], null, 2));
+  renameSync(`${archivo}.tmp`, archivo);
 }
+const envios = cargar<Envio>(ARCHIVO);
+const cobros = cargar<Cobro>(ARCHIVO_COBROS);
+const guardar = () => escribir(ARCHIVO, envios);
 function cambiar(e: Envio, estado: Estado, extra: Partial<Envio> = {}) {
   if (e.estado !== estado) console.log(`${new Date().toISOString().slice(11, 19)} ${e.id.slice(0, 10)} ${e.red}: ${estado}`);
   Object.assign(e, { detalle: undefined }, extra, { estado });
@@ -131,16 +138,35 @@ createServer(async (req, res) => {
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
   if (req.method === 'GET' && req.url === '/health') return responder(200, { ok: true, red: 'TESTNET', relayer: relayer.publicKey() });
 
-  const id = /^\/envios\/(0x[0-9a-f]{32})$/.exec(req.url ?? '')?.[1];
-  if (req.method === 'GET' && id) {
-    const e = envios.get(id);
+  const [, tipo, id] = /^\/(envios|cobros)\/(0x[0-9a-f]{32})$/.exec(req.url ?? '') ?? [];
+  if (req.method === 'GET' && tipo === 'cobros') {
+    const c = cobros.get(id!);
+    if (!c) return responder(404, { error: 'no-existe' });
+    return responder(200, { ...c, pagos: [...envios.values()].filter((e) => e.cobro === c.id && e.estado !== 'fallo') });
+  }
+  if (req.method === 'POST' && req.url === '/cobros') {
+    const b = await cuerpo(req).catch(() => null);
+    const valido = b && /^0x[0-9a-f]{32}$/.test(String(b.id)) && StrKey.isValidEd25519PublicKey(String(b.destino))
+      && /^\d{1,12}$/.test(String(b.neto6)) && BigInt(String(b.neto6)) >= MINIMO && /^\w{1,40}$/.test(String(b.usuario));
+    if (!valido) return responder(400, { error: 'datos-invalidos' });
+    // Un enlace no se puede cambiar despues de creado: el id ya se compartio.
+    if (cobros.has(String(b.id))) return responder(409, { error: 'id-en-uso' });
+    if (!permitido(req.socket.remoteAddress ?? '')) return responder(429, { error: 'limite' });
+    const c: Cobro = { id: b.id as Hex, destino: String(b.destino), neto6: String(b.neto6), usuario: String(b.usuario), creado: Date.now() };
+    cobros.set(c.id, c);
+    escribir(ARCHIVO_COBROS, cobros);
+    return responder(201, { ...c, pagos: [] });
+  }
+  if (req.method === 'GET' && tipo === 'envios') {
+    const e = envios.get(id!);
     return e ? responder(200, e) : responder(404, { error: 'no-existe' });
   }
   if (req.method === 'POST' && req.url === '/envios') {
     const b = await cuerpo(req).catch(() => null);
     const valido = b && /^0x[0-9a-f]{32}$/.test(String(b.id)) && /^0x[0-9a-f]{64}$/.test(String(b.tx))
       && Object.hasOwn(REDES, String(b.red)) && StrKey.isValidEd25519PublicKey(String(b.destino));
-    if (!valido) return responder(400, { error: 'datos-invalidos' });
+    const cobro = b?.cobro === undefined ? undefined : cobros.get(String(b.cobro));
+    if (!valido || (b.cobro !== undefined && cobro?.destino !== b.destino)) return responder(400, { error: 'datos-invalidos' });
     const previo = envios.get(String(b.id));
     if (previo) {
       if (previo.red !== b.red || previo.destino !== b.destino) return responder(409, { error: 'id-en-uso' });
@@ -149,7 +175,7 @@ createServer(async (req, res) => {
       return responder(200, previo);
     }
     if (!permitido(req.socket.remoteAddress ?? '')) return responder(429, { error: 'limite' });
-    const e: Envio = { id: b.id as Hex, red: b.red as ClaveRed, destino: String(b.destino), tx: b.tx as Hash, estado: 'esperando', creado: Date.now() };
+    const e: Envio = { id: b.id as Hex, red: b.red as ClaveRed, destino: String(b.destino), tx: b.tx as Hash, estado: 'esperando', creado: Date.now(), cobro: cobro?.id };
     envios.set(e.id, e);
     guardar();
     return responder(201, e);

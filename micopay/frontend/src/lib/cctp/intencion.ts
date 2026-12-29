@@ -4,7 +4,7 @@ import { networkScopedKey } from '../../network/profile';
 import type { ClaveRed } from './redes';
 
 /**
- * El retiro que espera USDC de otra red. Se guarda ANTES de cada firma: si la
+ * Un envio desde otra red, guardado en el dispositivo ANTES de cada firma: si la
  * app se cierra a la mitad, al volver se sabe que se pidio y no se envia dos
  * veces. No guarda secretos, solo datos publicos.
  */
@@ -12,9 +12,9 @@ export type Paso =
   | 'permiso' // se pidio el permiso
   | 'firmando' // se pidio la firma del envio; puede que ya haya salido
   | 'enviado' // hay hash en la red de origen
-  | 'llego'; // el USDC esta en la cuenta MicoPay
+  | 'llego'; // el USDC esta en la cuenta de destino
 
-export interface Intencion {
+export interface EnvioGuardado {
   id: Hex;
   destino: string;
   red: ClaveRed;
@@ -26,37 +26,49 @@ export interface Intencion {
   desdeBloque: string;
   tx?: Hash;
   creado: number;
-  /** Estado de la ruta /confirm: agente, monto y comisiones que eligio la persona. */
+}
+
+/** El retiro que espera USDC: lleva el estado de la ruta /confirm para retomarlo. */
+export interface Intencion extends EnvioGuardado {
   retiro: Record<string, unknown> & { merchantId: string; amountMxn: number };
 }
+/** El pago de un enlace. */
+export interface Pago extends EnvioGuardado { cobro: Hex }
 
-const CLAVE = networkScopedKey('micopay_traer_usdc');
-const oyentes = new Set<() => void>();
-let cruda: string | null | undefined;
-let actual: Intencion | null = null;
-
-export function leerIntencion(): Intencion | null {
-  let texto: string | null = null;
-  try { texto = localStorage.getItem(CLAVE); } catch { /* sin almacenamiento */ }
-  if (texto !== cruda) {
-    cruda = texto;
-    try { actual = texto ? (JSON.parse(texto) as Intencion) : null; } catch { actual = null; }
-  }
-  return actual;
+export interface Almacen<T extends EnvioGuardado> {
+  leer(): T | null;
+  /** Lanza si no se pudo guardar: sin registro no se debe pedir la firma. */
+  guardar(i: T): void;
+  borrar(): void;
+  useValor(): T | null;
 }
 
-/** Lanza si no se pudo guardar: sin registro no se debe pedir la firma. */
-export function guardarIntencion(i: Intencion): void {
-  localStorage.setItem(CLAVE, JSON.stringify(i));
-  oyentes.forEach((f) => f());
+function almacen<T extends EnvioGuardado>(nombre: string): Almacen<T> {
+  const clave = networkScopedKey(nombre);
+  const oyentes = new Set<() => void>();
+  let crudo: string | null | undefined;
+  let actual: T | null = null;
+  const leer = (): T | null => {
+    let texto: string | null = null;
+    try { texto = localStorage.getItem(clave); } catch { /* sin almacenamiento */ }
+    if (texto !== crudo) {
+      crudo = texto;
+      try { actual = texto ? (JSON.parse(texto) as T) : null; } catch { actual = null; }
+    }
+    return actual;
+  };
+  const avisar = () => oyentes.forEach((f) => f());
+  const suscribir = (f: () => void) => { oyentes.add(f); return () => { oyentes.delete(f); }; };
+  return {
+    leer,
+    guardar(i) { localStorage.setItem(clave, JSON.stringify(i)); avisar(); },
+    borrar() { try { localStorage.removeItem(clave); } catch { /* sin almacenamiento */ } avisar(); },
+    useValor: () => useSyncExternalStore(suscribir, leer),
+  };
 }
 
-export function borrarIntencion(): void {
-  try { localStorage.removeItem(CLAVE); } catch { /* sin almacenamiento */ }
-  oyentes.forEach((f) => f());
-}
+export const retiroPendiente = almacen<Intencion>('micopay_traer_usdc');
+export const pagoPendiente = almacen<Pago>('micopay_pago_usdc');
 
-const suscribir = (f: () => void) => { oyentes.add(f); return () => { oyentes.delete(f); }; };
-export const useIntencion = (): Intencion | null => useSyncExternalStore(suscribir, leerIntencion);
 /** Hay dinero en camino o por revisar: no se puede empezar otro envio. */
-export const enCurso = (i: Intencion | null): boolean => i !== null && i.paso !== 'permiso';
+export const enCurso = (i: EnvioGuardado | null): boolean => i !== null && i.paso !== 'permiso';

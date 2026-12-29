@@ -149,13 +149,13 @@ describe('hoja de traer USDC', () => {
     pintar();
     fireEvent.click(await screen.findByRole('button', { name: 'Aprobar en MetaMask' }));
     expect(await screen.findByText('Cancelaste. No se movió tu dinero.')).toBeInTheDocument();
-    expect(intencion.leerIntencion()).toBeNull();
+    expect(intencion.retiroPendiente.leer()).toBeNull();
     expect(screen.getByRole('button', { name: 'Aprobar en MetaMask' })).toBeEnabled();
   });
 
   it('si no se sabe si el envio salio, no ofrece enviar otra vez', async () => {
     const { pintar, intencion, buscarQuema } = await abrir();
-    intencion.guardarIntencion({ ...base, paso: 'firmando', creado: Date.now() });
+    intencion.retiroPendiente.guardar({ ...base, paso: 'firmando', creado: Date.now() });
     pintar();
     expect(await screen.findByText('Estamos revisando tu envío. No lo envíes otra vez.')).toBeInTheDocument();
     await waitFor(() => expect(buscarQuema).toHaveBeenCalled());
@@ -164,20 +164,20 @@ describe('hoja de traer USDC', () => {
 
   it('recupera el hash perdido buscandolo en la cadena', async () => {
     const { pintar, intencion } = await abrir({ buscar: TX });
-    intencion.guardarIntencion({ ...base, paso: 'firmando', creado: Date.now() });
+    intencion.retiroPendiente.guardar({ ...base, paso: 'firmando', creado: Date.now() });
     pintar();
     expect(await screen.findByTestId('en-camino')).toBeInTheDocument();
-    expect(intencion.leerIntencion()).toMatchObject({ paso: 'enviado', tx: TX });
+    expect(intencion.retiroPendiente.leer()).toMatchObject({ paso: 'enviado', tx: TX });
   });
 
   it('al llegar, bloquear es una decision de la persona', async () => {
     const { pintar, intencion, onBloquear } = await abrir({ cuenta: { ...cuenta, usdc7: 114_500_000n } });
-    intencion.guardarIntencion({ ...base, paso: 'llego', creado: Date.now() });
+    intencion.retiroPendiente.guardar({ ...base, paso: 'llego', creado: Date.now() });
     pintar();
     const boton = await screen.findByRole('button', { name: 'Bloquear y avisar al agente' });
     expect(onBloquear).not.toHaveBeenCalled();
     fireEvent.click(boton);
-    await waitFor(() => expect(intencion.leerIntencion()).toBeNull());
+    await waitFor(() => expect(intencion.retiroPendiente.leer()).toBeNull());
     expect(onBloquear).toHaveBeenCalledTimes(1);
   });
 
@@ -191,5 +191,46 @@ describe('hoja de traer USDC', () => {
     b.pintar();
     expect(await screen.findByText(/Ya tienes una operación abierta/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Aprobar/ })).toBeNull();
+  });
+});
+
+describe('enlace de pago', () => {
+  const cobro = { id: `0x${'22'.repeat(16)}` as `0x${string}`, destino: G, neto6: '20000000', usuario: 'ana_mx' };
+
+  it('lleva la cuenta y el monto despues del #, y se lee igual', async () => {
+    const { armarEnlace, leerEnlace } = await import('../lib/cctp/enlace');
+    const url = new URL(armarEnlace(cobro));
+    expect(url.search).toBe('');
+    expect(leerEnlace(new URLSearchParams(url.hash.split('?')[1]))).toEqual(cobro);
+  });
+  it('acepta coma o punto y rechaza montos raros', async () => {
+    const { aNeto6 } = await import('../lib/cctp/enlace');
+    expect(aNeto6('20,5')).toBe(20_500_000n);
+    expect(aNeto6('0.50')).toBe(500_000n);
+    for (const malo of ['0', '0.49', '-5', '1e3', '1.234', '', 'abc']) expect(aNeto6(malo)).toBeNull();
+  });
+
+  async function pagar(servidor: object | null) {
+    encender();
+    vi.doMock('../lib/cctp/cuentaStellar', async (real) => ({ ...(await real<object>()), leerCuenta: async () => ({ existe: true, usdcActivo: true, usdc7: 0n, xlmLibre: 5 }) }));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(servidor ?? {}), { status: servidor ? 200 : 404 })));
+    const { MemoryRouter } = await import('react-router-dom');
+    const { default: Pagar } = await import('../pages/Pagar');
+    const q = new URLSearchParams({ id: cobro.id, a: cobro.destino, m: cobro.neto6, de: cobro.usuario });
+    render(<MemoryRouter initialEntries={[`/pagar?${q}`]}><Pagar /></MemoryRouter>);
+  }
+  it('dice a quien y cuanto, y pide conectar la billetera', async () => {
+    await pagar({ ...cobro, pagos: [] });
+    expect(screen.getByRole('heading', { name: 'Págale a @ana_mx' })).toBeInTheDocument();
+    expect(screen.getByText('20.00 USDC')).toBeInTheDocument();
+    expect(await screen.findByText(/No encontramos una billetera/)).toBeInTheDocument();
+  });
+  it('se detiene si el enlace no coincide con el servicio', async () => {
+    await pagar({ ...cobro, neto6: '5000000', pagos: [] });
+    expect(await screen.findByText(/no es válido o fue modificado/)).toBeInTheDocument();
+  });
+  it('se detiene si el servicio no conoce el enlace', async () => {
+    await pagar(null);
+    expect(await screen.findByText(/no es válido o fue modificado/)).toBeInTheDocument();
   });
 });

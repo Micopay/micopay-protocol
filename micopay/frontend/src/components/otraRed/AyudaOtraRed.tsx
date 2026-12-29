@@ -2,37 +2,45 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Sheet } from '../ui';
 
-/** El "?" junto a la opcion: explica sin salir de la pantalla ni perder lo escrito. */
-export default function AyudaOtraRed() {
+type Tema = 'retiro' | 'recibir' | 'pagar';
+/** Titulo y claves de cada explicacion; `pasos` va como lista numerada. */
+const TEMAS: Record<Tema, { titulo: string; nombre: string; pasos: string[]; bloques: string[] }> = {
+  retiro: { titulo: 'otraRed.option', nombre: 'otraRed.whatIs', pasos: ['how1', 'how2', 'how3'], bloques: ['time', 'cost', 'cancel', 'only'] },
+  recibir: { titulo: 'otraRed.linkTab', nombre: 'otraRed.whatIsLink', pasos: ['link1', 'link2', 'link3'], bloques: ['after', 'address'] },
+  pagar: { titulo: 'otraRed.payTitle', nombre: 'otraRed.whatIsPay', pasos: [], bloques: ['payHow'] },
+};
+const QUE: Record<Tema, string> = { retiro: 'what', recibir: 'linkWhat', pagar: 'payWhat' };
+
+/** El "?" junto a cada funcion: explica sin salir de la pantalla ni perder lo escrito. */
+export default function AyudaOtraRed({ tema = 'retiro' }: { tema?: Tema }) {
   const { t } = useTranslation();
   const [abierta, setAbierta] = useState(false);
-  const bloque = (titulo: string, texto: string) => (
-    <section>
-      <h3 className="font-bold">{t(titulo)}</h3>
-      <p className="text-gris">{t(texto)}</p>
-    </section>
-  );
+  const { titulo, nombre, pasos, bloques } = TEMAS[tema];
+  const h = (clave: string) => t(`otraRed.help.${clave}`);
   return (
     <>
-      <button type="button" onClick={() => setAbierta(true)} aria-label={t('otraRed.whatIs')} className="flex min-h-12 min-w-12 items-center justify-center text-verde">
+      <button type="button" onClick={() => setAbierta(true)} aria-label={t(nombre)} className="flex min-h-12 min-w-12 items-center justify-center text-verde">
         <span aria-hidden="true" className="material-symbols-outlined">help</span>
       </button>
       {abierta ? (
-        <Sheet titulo={t('otraRed.option')} onClose={() => setAbierta(false)}>
-          <div className="space-y-4 text-[15px] leading-relaxed">
-            {bloque('otraRed.help.whatTitle', 'otraRed.help.what')}
+        <Sheet titulo={t(titulo)} onClose={() => setAbierta(false)}>
+          <div className="space-y-4 text-left text-[15px] leading-relaxed">
             <section>
-              <h3 className="font-bold">{t('otraRed.help.howTitle')}</h3>
-              <ol className="list-decimal space-y-1 pl-5 text-gris">
-                <li>{t('otraRed.help.how1')}</li>
-                <li>{t('otraRed.help.how2')}</li>
-                <li>{t('otraRed.help.how3')}</li>
-              </ol>
+              <h3 className="font-bold">{h('whatTitle')}</h3>
+              <p className="text-gris">{h(QUE[tema])}</p>
             </section>
-            {bloque('otraRed.help.timeTitle', 'otraRed.help.time')}
-            {bloque('otraRed.help.costTitle', 'otraRed.help.cost')}
-            {bloque('otraRed.help.cancelTitle', 'otraRed.help.cancel')}
-            {bloque('otraRed.help.onlyTitle', 'otraRed.help.only')}
+            {pasos.length ? (
+              <section>
+                <h3 className="font-bold">{h('howTitle')}</h3>
+                <ol className="list-decimal space-y-1 pl-5 text-gris">{pasos.map((p) => <li key={p}>{h(p)}</li>)}</ol>
+              </section>
+            ) : null}
+            {bloques.map((b) => (
+              <section key={b}>
+                <h3 className="font-bold">{h(`${b}Title`)}</h3>
+                <p className="text-gris">{h(b)}</p>
+              </section>
+            ))}
           </div>
         </Sheet>
       ) : null}

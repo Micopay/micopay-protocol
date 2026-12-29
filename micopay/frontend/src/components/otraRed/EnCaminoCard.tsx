@@ -1,15 +1,15 @@
 import { useTranslation } from 'react-i18next';
 import { REDES } from '../../lib/cctp/redes';
-import { enCurso, useIntencion, type Intencion } from '../../lib/cctp/intencion';
+import { enCurso, retiroPendiente, type Intencion } from '../../lib/cctp/intencion';
 import { useSeguimiento } from '../../lib/cctp/useSeguimiento';
 import { tengo6 } from './formato';
 
 /** En Inicio: el envio que quedo a medias o ya llego, con el camino de vuelta. */
 export default function EnCaminoCard({ cuenta, onVer }: { cuenta: string | null; onVer: (i: Intencion) => void }) {
   const { t } = useTranslation();
-  const guardada = useIntencion();
+  const guardada = retiroPendiente.useValor();
   const i = enCurso(guardada) && guardada!.destino === cuenta ? guardada : null;
-  useSeguimiento(i);
+  useSeguimiento(i, retiroPendiente);
   if (!i) return null;
   return (
     <div role="status" className="mb-6 flex items-center gap-3 rounded-sm border-2 border-tinta bg-verde-suave p-3 text-tinta">

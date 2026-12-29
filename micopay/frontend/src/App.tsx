@@ -101,6 +101,7 @@ import { ensureFundedOnTestnet } from "./network/friendbot";
 
 import type { OrigenFondos } from "./components/AssetSelector";
 /** Lee otras redes y firma en ellas: solo se descarga al traer USDC. */
+const Pagar = lazy(() => import('./pages/Pagar'));
 const TraerUsdcSheet = lazy(() => import('./components/otraRed/TraerUsdcSheet'));
 
 const USERS_STORAGE_KEY = "micopay_user";
@@ -328,7 +329,7 @@ function SendPaymentRoute() {
 
 function ReceivePaymentRoute() {
   const navigate = useNavigate();
-  const { devicePublicKey, sessionUser } = useAppCtx();
+  const { devicePublicKey, sessionUser, setFlow, setActiveAssetKey, setOrigenFondos } = useAppCtx();
   // En la web no hay llave del dispositivo: la cuenta es la de la billetera
   // con la que se registro, igual que en Perfil.
   const [accountAddress, setAccountAddress] = useState<string | null>(null);
@@ -344,6 +345,13 @@ function ReceivePaymentRoute() {
       <ReceivePayment
           address={devicePublicKey ?? accountAddress}
           onBack={() => navigate('/pay')}
+          usuario={sessionUser?.username ?? null}
+          onConvertir={() => {
+            setFlow('cashout');
+            setActiveAssetKey(OTRA_RED_ASSET_KEY);
+            setOrigenFondos('saldo');
+            navigate('/cashout');
+          }}
       />
   );
 }
@@ -1030,6 +1038,7 @@ const ROUTE_TO_PAGE: Record<string, string> = {
 };
 
 const HIDE_BOTTOMNAV_ROUTES = new Set([
+  "/pagar",
   "/login",
   "/register",
   "/welcome",
@@ -1847,6 +1856,8 @@ function App() {
                 <Route path="/register" element={IS_EXTERNAL_SIGNER ? <Navigate to="/login" replace /> : <Register onLoginSuccess={handleLoginSuccess} />} />
                 {/* Reto Bóveda (Ship It): pagina publica, sin sesion de MicoPay. */}
                 <Route path="/boveda" element={<Boveda />} />
+                {/* Enlace de pago: quien paga no necesita cuenta de MicoPay. */}
+                {EVM_FUNDING_ENABLED ? <Route path="/pagar" element={<Suspense fallback={null}><Pagar /></Suspense>} /> : null}
                 <Route path="/" element={<ProtectedRoute><HomeRoute /></ProtectedRoute>} />
                 <Route path="/history" element={<ProtectedRoute><HistoryRoute /></ProtectedRoute>} />
                 <Route path="/trade/:id" element={<ProtectedRoute><TradeDetailRoute /></ProtectedRoute>} />

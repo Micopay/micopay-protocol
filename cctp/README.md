@@ -2,7 +2,10 @@
 
 MicoPay turns digital dollars into cash through nearby agents, with the money locked in a Soroban escrow until the handoff. Until now it only worked if your USDC was already on Stellar.
 
-This adds a way in: **USDC on Base, Ethereum, Avalanche, Arbitrum or Polygon arrives in your own Stellar account through Circle's CCTP V2, and that same USDC is locked in the escrow to get cash.** For the person it is one more option in the cash-out screen, "USDC from another network".
+This adds a way in: **USDC on Base, Ethereum, Avalanche, Arbitrum or Polygon arrives in your own Stellar account through Circle's CCTP V2, and that same USDC is locked in the escrow to get cash.** There are two ways in, and they are separate:
+
+- **Cash out:** in the cash-out screen, choose "USDC from another network", connect the wallet that holds it, and lock it for the agent when it arrives.
+- **Payment link:** in Receive, create a link. Whoever pays uses USDC from the network they prefer and needs no MicoPay account. The money stays in your account; turning it into cash is a later choice.
 
 Built for Stellar Hacks: Full Orbit. **Testnet only.**
 
@@ -79,11 +82,13 @@ npm run demo                    # http://localhost:5181
 npm run agente -- alta          # in another terminal: registers the agent (add your latitude and longitude)
 ```
 
-Open "Convertir a efectivo", choose "USDC desde otra red" and connect a browser wallet. When the QR is on screen, `npm run agente -- cobrar "<QR content>"` plays the agent.
+For a payment link, open "Pagar", "Recibir", "Desde otra red".
+
+To cash out, open "Convertir a efectivo", choose "USDC desde otra red" and connect a browser wallet. When the QR is on screen, `npm run agente -- cobrar "<QR content>"` plays the agent.
 
 ## What was built for this hackathon and what already existed
 
-**New, December 14 to 29:** everything in `cctp/`, the "USDC from another network" option and its screens in the app, and an escrow instance on testnet for Circle's USDC.
+**New, December 14 to 29:** everything in `cctp/`, the "USDC from another network" option, the payment link and their screens in the app, and an escrow instance on testnet for Circle's USDC.
 
 **Already existed:** the escrow contract, the MicoPay app and its agent network, the QR and the cash-out flow.
 
@@ -91,6 +96,7 @@ Open "Convertir a efectivo", choose "USDC desde otra red" and connect a browser 
 
 - **The cash and the agent are simulated.** In the demo the agent is a script and its identity is approved by hand in the local database. Its on-chain transactions are real.
 - **Off by default.** The option only appears with `VITE_ENABLE_EVM_FUNDING=true`, on testnet, and when the app uses Circle's USDC. MicoPay's public testnet still uses another test USDC, so today it runs locally.
+- **The name in a payment link is not verified.** The page shows the account next to it, and stops if the link was changed after it was created.
 - **Browser extension only.** Connecting the source wallet through WalletConnect, needed for the mobile app, is not done.
 - **Before mainnet:** check limits with the server before moving money, run the transfer service as part of the backend, and an audit.
 
