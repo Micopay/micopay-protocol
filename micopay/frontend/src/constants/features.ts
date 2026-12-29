@@ -1,4 +1,5 @@
-import { IS_PUBLIC } from '../network/profile';
+import { IS_PUBLIC, IS_TESTNET, PROFILE } from '../network/profile';
+import { STELLAR } from '../lib/cctp/redes';
 /**
  * Que funciones estan abiertas en este build. Un solo sitio: Explorar, las
  * rutas, la barra inferior y el regreso del KYC leen de aqui.
@@ -40,3 +41,13 @@ export const BLEND_AVAILABLE = IS_PUBLIC && import.meta.env.VITE_ENABLE_BLEND ==
  * ha probado en el APK con Capacitor 8. Sin la bandera no hay boton ni ruta.
  */
 export const ASSISTANT_ENABLED = import.meta.env.VITE_ENABLE_ASSISTANT === 'true';
+
+/**
+ * VITE_ENABLE_EVM_FUNDING: "USDC desde otra red" en el retiro. Solo testnet, y
+ * solo si el USDC del perfil es el de Circle: es el unico que entrega CCTP. Con
+ * otro emisor el dinero llegaria como un token que el escrow no acepta.
+ */
+export const EVM_FUNDING_ENABLED = IS_TESTNET
+  && import.meta.env.VITE_ENABLE_EVM_FUNDING === 'true'
+  && !!import.meta.env.VITE_CCTP_SERVICE_URL
+  && PROFILE.usdcIssuer === STELLAR.usdcEmisor;

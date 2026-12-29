@@ -14,6 +14,9 @@ import {
 import { mapApiError, type MappedApiError } from '../utils/apiError';
 import { useWalletBalance } from '../hooks/useWalletBalance';
 import BetaBanner from '../components/BetaBanner';
+import EnCaminoCard from '../components/otraRed/EnCaminoCard';
+import { EVM_FUNDING_ENABLED } from '../constants/features';
+import type { Intencion } from '../lib/cctp/intencion';
 import { getPendingSignatureRequests, SignatureRequest } from '../services/signRequestService';
 import { STELLAR_NETWORK_LABEL, buildTxUrl } from '../utils/stellarExplorer';
 import i18n from '../i18n';
@@ -50,6 +53,8 @@ interface HomeProps {
   merchantToken: string | null;
   onNavigateInbox: () => void;
   username?: string | null;
+  /** Volver al retiro que espera USDC de otra red. */
+  onVerEnvio?: (i: Intencion) => void;
 }
 
 const Home = ({
@@ -61,6 +66,7 @@ const Home = ({
   merchantToken,
   onNavigateInbox,
   username: usernameProp,
+  onVerEnvio,
 }: HomeProps) => {
   const [trades, setTrades] = useState<TradeHistoryItem[]>([]);
   const [pendingCount, setPendingCount] = useState(0);
@@ -257,6 +263,7 @@ const Home = ({
       <main className="flex-1 mt-[5.5rem] px-6 pb-32" style={{ paddingTop: 'max(0px, env(safe-area-inset-top))' }}>
         {/* Antes del saldo, a proposito: la cifra se lee como real. */}
         <BetaBanner className="-mx-6 mb-6" />
+        {EVM_FUNDING_ENABLED && onVerEnvio ? <EnCaminoCard cuenta={stellarAddress} onVer={onVerEnvio} /> : null}
         {availability === "paused" && (
           <div className="mb-6 bg-error/10 border border-error/20 rounded-sm p-4 flex items-center gap-3">
             <span className="material-symbols-outlined text-error">

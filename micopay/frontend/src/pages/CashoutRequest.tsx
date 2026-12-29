@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AmountField } from '../components/ui';
-import AssetSelector from '../components/AssetSelector';
+import AssetSelector, { type OrigenFondos } from '../components/AssetSelector';
 import i18n from '../i18n';
 
 const tr = (key: string, options?: Record<string, unknown>) => i18n.t(key, options);
@@ -12,9 +12,11 @@ export interface CashoutRequestProps {
   /** WP-C: clave de `ESCROW_ASSET_OPTIONS`; vive en el contexto de la app. */
   assetKey: string;
   onAssetChange: (key: string) => void;
+  origen?: OrigenFondos;
+  onOrigenChange?: (origen: OrigenFondos) => void;
 }
 
-const CashoutRequest = ({ onBack, onSearch, assetKey, onAssetChange }: CashoutRequestProps) => {
+const CashoutRequest = ({ onBack, onSearch, assetKey, onAssetChange, origen, onOrigenChange }: CashoutRequestProps) => {
   const { t } = useTranslation();
   const [amount, setAmount] = useState('500');
 
@@ -73,6 +75,8 @@ const CashoutRequest = ({ onBack, onSearch, assetKey, onAssetChange }: CashoutRe
             amountMxn={amount.trim() === '' ? null : Number(amount)}
             value={assetKey}
             onChange={onAssetChange}
+            origen={origen}
+            onOrigenChange={onOrigenChange}
           />
         </div>
 

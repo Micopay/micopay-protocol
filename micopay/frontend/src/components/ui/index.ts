@@ -11,8 +11,7 @@
    - Verde y naranja son direccionales: cada uno tiene versión para fondo
      claro y para fondo oscuro, y no son intercambiables.
 
-   Pendiente por fase, para no crear componentes sin uso:
-     Sheet       -> con F5 (diálogos del flujo crítico) */
+   Sheet: hoja inferior con foco atrapado (ayuda y USDC desde otra red). */
 
 export { default as AmountField } from './AmountField';
 export { default as Badge } from './Badge';
@@ -22,5 +21,6 @@ export { default as Hongo } from './Hongo';
 export { default as Label } from './Label';
 export { default as MoneyBlock } from './MoneyBlock';
 export { default as Pill } from './Pill';
+export { default as Sheet } from './Sheet';
 export { default as SignCard } from './SignCard';
 export { default as TextField } from './TextField';

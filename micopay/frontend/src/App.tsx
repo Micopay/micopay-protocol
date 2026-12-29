@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef, createContext, useContext } from "react";
+import { Suspense, lazy, useState, useEffect, useCallback, useMemo, useRef, createContext, useContext } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "./i18n";
 import { generateAndStoreKeypair, keypairExists, getPublicKey, revealSecretKey } from './lib/keystore';
@@ -37,7 +37,7 @@ import SuccessScreen, { receiptFromServer, type SuccessReceipt } from "./pages/S
 import Explore from "./pages/Explore";
 import ComingSoon from "./pages/ComingSoon";
 import Boveda from "./pages/Boveda";
-import { CETES_AVAILABLE, BLEND_AVAILABLE, DEFI_TRADING_ENABLED, SPEI_RAMP_ENABLED, BANK_WITHDRAW_ENABLED, ASSISTANT_ENABLED } from "./constants/features";
+import { CETES_AVAILABLE, BLEND_AVAILABLE, DEFI_TRADING_ENABLED, SPEI_RAMP_ENABLED, BANK_WITHDRAW_ENABLED, ASSISTANT_ENABLED, EVM_FUNDING_ENABLED } from "./constants/features";
 import BankWithdrawScreen from "./pages/BankWithdrawScreen";
 import History from "./pages/History";
 import TradeDetail from "./pages/TradeDetail";
@@ -91,13 +91,17 @@ import { readJSON, writeJSON, removeKey, isBackupConfirmed, setBackupConfirmed }
 import { ApiError, mapApiError, type MappedApiError } from "./utils/apiError";
 import { IS_DEMO_MODE } from "./utils/demoMode";
 import { OPEN_TRADE_STATUSES, pickReusableTrade } from "./utils/reusableTrade";
-import { DEFAULT_ESCROW_ASSET_KEY, getEscrowAssetOption } from "./constants/escrowAssets";
+import { DEFAULT_ESCROW_ASSET_KEY, OTRA_RED_ASSET_KEY, getEscrowAssetOption } from "./constants/escrowAssets";
 import { startPush, PUSH_PERMISSION_GRANTED_EVENT } from "./lib/push";
 import { IS_TESTNET, PROFILE } from "./network/profile";
 import { TestnetStripe } from "./components/NetworkSelector";
 import { backendNetworkMismatch } from "./network/backendNetwork";
 import { switchNetwork } from "./network/switchNetwork";
 import { ensureFundedOnTestnet } from "./network/friendbot";
+
+import type { OrigenFondos } from "./components/AssetSelector";
+/** Lee otras redes y firma en ellas: solo se descarga al traer USDC. */
+const TraerUsdcSheet = lazy(() => import('./components/otraRed/TraerUsdcSheet'));
 
 const USERS_STORAGE_KEY = "micopay_user";
 /** WP3: id de la operacion en curso, para retomarla al recargar. */
@@ -173,6 +177,11 @@ export interface AppCtx {
   devicePublicKey: string | null;
   setActiveAmount: (n: number) => void;
   setActiveAssetKey: (key: string) => void;
+  /** De donde sale el USDC del retiro: el saldo o una billetera de otra red. */
+  origenFondos: OrigenFondos;
+  setOrigenFondos: (o: OrigenFondos) => void;
+  /** Respaldo de la llave o billetera web lista, antes de mover dinero de otra red. */
+  prepararFirma: () => Promise<boolean>;
   setFlow: (f: Flow) => void;
   setReleaseTxHash: (h: string | null) => void;
   handleOfferSelected: (offerId: string) => Promise<boolean>;
@@ -203,7 +212,7 @@ function useAppCtx(): AppCtx {
 
 function HomeRoute() {
   const navigate = useNavigate();
-  const { sessionUser, setFlow, onboardingSeen } = useAppCtx();
+  const { sessionUser, setFlow, onboardingSeen, setActiveAmount, setActiveAssetKey, setOrigenFondos } = useAppCtx();
 
   // Primera vez: se explica el producto antes de dejar tocar dinero. Solo
   // cuando ya se sabe que no lo ha visto — null significa "aun no se sabe".
@@ -219,6 +228,13 @@ function HomeRoute() {
           merchantToken={sessionUser?.token ?? null}
           onNavigateInbox={() => navigate('/inbox')}
           username={sessionUser?.username ?? null}
+          onVerEnvio={(i) => {
+            setFlow('cashout');
+            setActiveAmount(i.retiro.amountMxn);
+            setActiveAssetKey(OTRA_RED_ASSET_KEY);
+            setOrigenFondos('externa');
+            navigate('/confirm', { state: { ...i.retiro, verEnvio: true } });
+          }}
       />
   );
 }
@@ -269,9 +285,11 @@ function InboxRoute() {
 
 function CashoutRoute() {
   const navigate = useNavigate();
-  const { setActiveAmount, activeAssetKey, setActiveAssetKey } = useAppCtx();
+  const { setActiveAmount, activeAssetKey, setActiveAssetKey, origenFondos, setOrigenFondos } = useAppCtx();
   return (
       <CashoutRequest
+          origen={origenFondos}
+          onOrigenChange={EVM_FUNDING_ENABLED ? setOrigenFondos : undefined}
           onBack={() => navigate('/')}
           assetKey={activeAssetKey}
           onAssetChange={setActiveAssetKey}
@@ -433,7 +451,8 @@ function MapRoute() {
 function ConfirmRoute() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { handleOfferSelected, handleDepositOfferSelected, tradeLoading, tradePhase, tradeError, clearTradeError, activeAssetKey, allowNewTrade } =
+  const { handleOfferSelected, handleDepositOfferSelected, tradeLoading, tradePhase, tradeError, clearTradeError, activeAssetKey, allowNewTrade,
+    activeAmount, setActiveAmount, origenFondos, setOrigenFondos, prepararFirma, sessionUser, devicePublicKey } =
     useAppCtx();
   const state = location.state as {
     merchantName: string;
@@ -450,7 +469,17 @@ function ConfirmRoute() {
     maxEffectiveFeePercent?: number;
     flow: 'cashout' | 'deposit';
     nearbyCount: number;
+    /** Viene de la tarjeta de Inicio: abre directo el envio en curso. */
+    verEnvio?: boolean;
   } | null;
+  const [trayendo, setTrayendo] = useState(state?.verEnvio === true);
+
+  // Al recargar aqui, la ruta conserva el monto pero el contexto vuelve a 500:
+  // se bloquea lo que la persona esta viendo.
+  const montoVisible = state?.amountMxn;
+  useEffect(() => {
+    if (montoVisible && montoVisible !== activeAmount) setActiveAmount(montoVisible);
+  }, [montoVisible, activeAmount, setActiveAmount]);
 
   if (!state?.merchantId) {
     return <Navigate to="/map" replace />;
@@ -460,9 +489,12 @@ function ConfirmRoute() {
   // chat, sin resumen. Los dos flujos comprometen dinero, asi que los dos
   // pasan por el mismo paso de revisar antes de aceptar.
   const isDeposit = state.flow === 'deposit';
+  const deOtraRed = EVM_FUNDING_ENABLED && !isDeposit && origenFondos === 'externa' && activeAssetKey === OTRA_RED_ASSET_KEY;
 
   return (
+    <>
     <TradeConfirmationPage
+      confirmLabel={deOtraRed ? i18n.t('otraRed.confirmBtn') : undefined}
       merchantName={state.merchantName}
       merchantId={state.merchantId}
       receiveMxn={state.receiveMxn}
@@ -491,6 +523,11 @@ function ConfirmRoute() {
         navigate(-1);
       }}
       onConfirm={async () => {
+        if (deOtraRed) {
+          clearTradeError();
+          if (await prepararFirma()) setTrayendo(true);
+          return false;
+        }
         const ok = isDeposit
           ? await handleDepositOfferSelected(state.merchantId)
           : await handleOfferSelected(state.merchantId);
@@ -498,6 +535,26 @@ function ConfirmRoute() {
         return ok;
       }}
     />
+    {deOtraRed && trayendo && devicePublicKey && sessionUser?.token ? (
+      <Suspense fallback={null}>
+        <TraerUsdcSheet
+          retiro={{ ...state, verEnvio: undefined, providerFeeMxn: state.providerFeeMxn ?? 0, platformFeeMxn: state.platformFeeMxn ?? 0 }}
+          destino={devicePublicKey}
+          token={sessionUser.token}
+          onClose={() => setTrayendo(false)}
+          onBloquear={async () => {
+            const ok = await handleOfferSelected(state.merchantId);
+            if (ok) { setOrigenFondos('saldo'); navigate('/chat'); }
+            return ok;
+          }}
+          bloqueando={tradeLoading}
+          errorBloqueo={tradeError?.message ?? null}
+          onOtroAgente={() => { clearTradeError(); setOrigenFondos('saldo'); navigate('/map'); }}
+          onCambiarMonto={() => { clearTradeError(); setOrigenFondos('saldo'); navigate('/cashout'); }}
+        />
+      </Suspense>
+    ) : null}
+    </>
   );
 }
 
@@ -1253,6 +1310,7 @@ function App() {
   const [releaseTxHash, setReleaseTxHash] = useState<string | null>(null);
   const [activeAmount, setActiveAmount] = useState(500);
   const [activeAssetKey, setActiveAssetKey] = useState(DEFAULT_ESCROW_ASSET_KEY);
+  const [origenFondos, setOrigenFondos] = useState<OrigenFondos>('saldo');
   const [tradeLoading, setTradeLoading] = useState(false);
   const [tradePhase, setTradePhase] = useState<LockPhase | null>(null);
   const [tradeError, setTradeError] = useState<MappedApiError | null>(null);
@@ -1460,6 +1518,7 @@ function App() {
   const resetTradeFlow = () => {
     setFlow(null);
     setActiveAssetKey(DEFAULT_ESCROW_ASSET_KEY);
+    setOrigenFondos('saldo');
     setActiveTrade(null);
     setLockTxHash(null);
     setReleaseTxHash(null);
@@ -1708,6 +1767,9 @@ function App() {
     devicePublicKey,
     setActiveAmount,
     setActiveAssetKey,
+    origenFondos,
+    setOrigenFondos,
+    prepararFirma: () => checkBackupGate(async () => true),
     setFlow,
     setReleaseTxHash,
     handleOfferSelected,

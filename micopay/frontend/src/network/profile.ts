@@ -69,6 +69,10 @@ export function profileFor(network: StellarNetwork): NetworkProfile {
   // Solo en desarrollo: el backend local. Un build de produccion nunca lo lee.
   const devApi = import.meta.env.DEV ? (import.meta.env.VITE_API_URL as string | undefined) : undefined;
   if (devApi) profile.apiUrl = devApi;
+  // Igual, solo en desarrollo y nunca en mainnet: ensayar con otro USDC de testnet
+  // (el de Circle, que es el que llega de otras redes).
+  const devUsdc = import.meta.env.DEV && network === 'TESTNET' ? (import.meta.env.VITE_DEV_USDC_ISSUER as string | undefined) : undefined;
+  if (devUsdc) profile.usdcIssuer = devUsdc;
   return Object.freeze(profile);
 }
 

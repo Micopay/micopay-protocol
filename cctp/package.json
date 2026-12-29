@@ -23,6 +23,9 @@
     "bridge": "tsx src/cli.ts bridge",
     "escrow": "tsx src/cli.ts escrow",
     "completar": "tsx src/cli.ts completar",
-    "servicio": "tsx src/servicio.ts"
+    "servicio": "tsx src/servicio.ts",
+    "llaves": "tsx demo/llave.ts",
+    "agente": "tsx demo/agente.ts",
+    "demo": "bash demo/arrancar.sh"
   }
 }
