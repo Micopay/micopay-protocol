@@ -1,0 +1,28 @@
+{
+  "name": "micopay-cctp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "14.6.1",
+    "viem": "2.57.13"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
+  },
+  "scripts": {
+    "verify": "tsx src/verify.ts",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc",
+    "bridge": "tsx src/cli.ts bridge",
+    "escrow": "tsx src/cli.ts escrow",
+    "completar": "tsx src/cli.ts completar",
+    "servicio": "tsx src/servicio.ts"
+  }
+}

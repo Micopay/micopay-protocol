@@ -1,0 +1,119 @@
+import {
+  createPublicClient, defineChain, erc20Abi, http, parseAbi,
+  type Address, type Hash, type Hex, type PublicClient, type WalletClient,
+} from 'viem';
+import { DOMINIO_STELLAR, STELLAR, TOKEN_MESSENGER, type Red } from './redes.js';
+import { armarHook, contratoABytes32 } from './mensaje.js';
+
+export const messengerAbi = parseAbi([
+  'function depositForBurnWithHook(uint256 amount, uint32 destinationDomain, bytes32 mintRecipient, address burnToken, bytes32 destinationCaller, uint256 maxFee, uint32 minFinalityThreshold, bytes hookData)',
+  'function remoteTokenMessengers(uint32 domain) view returns (bytes32)',
+  'event DepositForBurn(address indexed burnToken, uint256 amount, address indexed depositor, bytes32 mintRecipient, uint32 destinationDomain, bytes32 destinationTokenMessenger, bytes32 destinationCaller, uint256 maxFee, uint32 indexed minFinalityThreshold, bytes hookData)',
+]);
+
+export type CodigoError = 'rpc' | 'ruta' | 'sin-usdc' | 'sin-gas' | 'permiso-fallo' | 'envio-fallo' | 'comision';
+/** Error con codigo: la consola muestra el mensaje, la app su propio texto traducido. */
+export class ErrorEnvio extends Error {
+  constructor(public codigo: CodigoError, mensaje: string) { super(mensaje); }
+}
+
+export const cadena = (red: Red) => defineChain({
+  id: red.chainId, name: red.nombre, testnet: true,
+  nativeCurrency: { name: red.gas, symbol: red.gas, decimals: 18 },
+  rpcUrls: { default: { http: [red.rpc] } },
+  blockExplorers: { default: { name: red.nombre, url: red.explorador } },
+});
+
+export const cliente = (red: Red): PublicClient =>
+  createPublicClient({ chain: cadena(red), transport: http(red.rpc) }) as PublicClient;
+
+const BPS = 10_000_000n; // bps con 3 decimales
+const techo = (a: bigint, b: bigint) => (a + b - 1n) / b;
+
+/** Comision vigente (bps, puede traer decimales) hacia Stellar para el umbral de la red. */
+export async function comisionBps(red: Red): Promise<number> {
+  const r = await fetch(`${STELLAR.iris}/v2/burn/USDC/fees/${red.dominio}/${DOMINIO_STELLAR}`);
+  if (!r.ok) throw new ErrorEnvio('comision', `Iris no dio la comision (${r.status})`);
+  const filas = (await r.json()) as { finalityThreshold: number; minimumFee: number }[];
+  const fila = filas.find((f) => f.finalityThreshold === red.umbral);
+  if (!fila) throw new ErrorEnvio('comision', `Iris no trae comision para el umbral ${red.umbral}`);
+  return fila.minimumFee;
+}
+
+/** Cuanto quemar para que lleguen `neto` (6 decimales), con 20 % de margen en la comision. */
+export function calcularQuema(neto: bigint, bps: number): { amount: bigint; maxFee: bigint } {
+  if (neto <= 0n) throw new Error('El monto debe ser mayor que cero');
+  const conMargen = BigInt(Math.ceil(bps * 1.2 * 1000));
+  if (conMargen === 0n) return { amount: neto, maxFee: 0n };
+  let amount = techo(neto * BPS, BPS - conMargen);
+  const fee = () => techo(amount * conMargen, BPS);
+  while (amount - fee() < neto) amount += 1n;
+  return { amount, maxFee: fee() };
+}
+
+export interface Envio { amount: bigint; maxFee: bigint; destino: string; id: Hex }
+
+export function argsQuema(red: Red, e: Envio) {
+  const forwarder = contratoABytes32(STELLAR.forwarder);
+  return [e.amount, DOMINIO_STELLAR, forwarder, red.usdc, forwarder, e.maxFee, red.umbral, armarHook(e.destino, e.id)] as const;
+}
+
+/** Todo lo que se puede comprobar antes de pedir una firma en la red de origen. */
+export async function revisarOrigen(red: Red, cuenta: Address, amount: bigint, pub = cliente(red)): Promise<void> {
+  const [chainId, saldo, gas, ruta] = await Promise.all([
+    pub.getChainId(),
+    pub.readContract({ address: red.usdc, abi: erc20Abi, functionName: 'balanceOf', args: [cuenta] }),
+    pub.getBalance({ address: cuenta }),
+    pub.readContract({ address: TOKEN_MESSENGER, abi: messengerAbi, functionName: 'remoteTokenMessengers', args: [DOMINIO_STELLAR] }),
+  ]);
+  if (chainId !== red.chainId) throw new ErrorEnvio('rpc', `El RPC no es de ${red.nombre}`);
+  if (ruta !== contratoABytes32(STELLAR.tokenMessengerMinter)) throw new ErrorEnvio('ruta', `${red.nombre} no tiene la ruta a Stellar`);
+  if (saldo < amount) throw new ErrorEnvio('sin-usdc', `Falta USDC en ${red.nombre}: hay ${Number(saldo) / 1e6}`);
+  if (gas === 0n) throw new ErrorEnvio('sin-gas', `Falta ${red.gas} en ${red.nombre} para el envio`);
+}
+
+/** Sin hash: se va a pedir esa firma. Con hash: ya se envio. Sirve para guardar el avance antes de cada firma. */
+export type Aviso = (paso: 'permiso' | 'quema', hash?: Hash) => void;
+
+/** Permiso por el monto exacto y quema. */
+export async function quemar(red: Red, wallet: WalletClient, e: Envio, avisar: Aviso = () => {}): Promise<Hash> {
+  const pub = cliente(red);
+  const account = wallet.account;
+  if (!account) throw new Error('La billetera no tiene cuenta');
+  await revisarOrigen(red, account.address, e.amount, pub);
+  const permiso = await pub.readContract({ address: red.usdc, abi: erc20Abi, functionName: 'allowance', args: [account.address, TOKEN_MESSENGER] });
+  const chain = cadena(red);
+  if (permiso < e.amount) {
+    avisar('permiso');
+    const h = await wallet.writeContract({ account, chain, address: red.usdc, abi: erc20Abi, functionName: 'approve', args: [TOKEN_MESSENGER, e.amount] });
+    avisar('permiso', h);
+    const r = await pub.waitForTransactionReceipt({ hash: h, confirmations: 2 });
+    if (r.status !== 'success') throw new ErrorEnvio('permiso-fallo', 'El permiso fallo');
+  }
+  avisar('quema');
+  const h = await wallet.writeContract({ account, chain, address: TOKEN_MESSENGER, abi: messengerAbi, functionName: 'depositForBurnWithHook', args: argsQuema(red, e) });
+  avisar('quema', h);
+  const r = await pub.waitForTransactionReceipt({ hash: h });
+  if (r.status !== 'success') throw new ErrorEnvio('envio-fallo', 'El envio fallo en la red de origen; el USDC no se movio');
+  return r.transactionHash;
+}
+
+/**
+ * Busca en la cadena un envio cuyo hash se perdio (se cerro la app justo despues
+ * de firmar). El id va en el hook, asi que no se confunde con otro envio.
+ */
+export async function buscarQuema(red: Red, cuenta: Address, destino: string, id: Hex, desdeBloque: bigint): Promise<Hash | null> {
+  const pub = cliente(red);
+  const hook = armarHook(destino, id);
+  const fin = await pub.getBlockNumber();
+  for (let desde = desdeBloque; desde <= fin; desde += 2000n) {
+    const hasta = desde + 1999n < fin ? desde + 1999n : fin;
+    const eventos = await pub.getContractEvents({
+      address: TOKEN_MESSENGER, abi: messengerAbi, eventName: 'DepositForBurn',
+      args: { depositor: cuenta, burnToken: red.usdc }, fromBlock: desde, toBlock: hasta,
+    });
+    const mio = eventos.find((x) => x.args.hookData?.toLowerCase() === hook);
+    if (mio) return mio.transactionHash;
+  }
+  return null;
+}
