@@ -19,12 +19,15 @@ export default function ConectarBilletera({ mostrarSaldo = true }: { mostrarSald
     return (
       <div className="flex items-center justify-between gap-2 text-[13px]">
         <span>
-          <span className="block font-bold">{conectada.nombre} <span className="num font-normal text-gris">{corta(conectada.cuenta)}</span></span>
-          {mostrarSaldo && mejor ? (
-            <span className="num text-gris">{t('otraRed.youHaveIn', { units: tengo6(conectada.saldos[mejor]!), network: REDES[mejor].nombre })}</span>
+          <span className="block font-bold">{conectada.nombre}</span>
+          <span className="num block text-gris">{corta(conectada.cuenta)}</span>
+          {mostrarSaldo ? (
+            <span className="num block text-gris">
+              {mejor ? t('otraRed.youHaveIn', { units: tengo6(conectada.saldos[mejor]!), network: REDES[mejor].nombre }) : t('otraRed.emptyWallet')}
+            </span>
           ) : null}
         </span>
-        <button type="button" onClick={desconectar} className="min-h-12 px-2 font-bold text-verde underline">{t('otraRed.change')}</button>
+        <button type="button" onClick={desconectar} aria-label={t('otraRed.changeWallet')} className="min-h-12 shrink-0 px-2 font-bold text-verde underline">{t('otraRed.change')}</button>
       </div>
     );
   }

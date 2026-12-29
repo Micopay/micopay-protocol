@@ -62,6 +62,10 @@ ZK, AI-agent, x402, Bazaar, atomic-swap, and cross-chain work lives in
 **[MicoPay Bridge](https://github.com/Micopay/micopaybridge)**. Its code and
 product documentation are intentionally not duplicated here.
 
+**USDC from other networks (testnet):** [`cctp/`](./cctp) brings USDC from Base,
+Ethereum, Avalanche, Arbitrum, or Polygon into the app through Circle's CCTP V2,
+so it can be locked in the escrow and exchanged for cash. It is off by default.
+
 ### Future integration possibilities
 
 Connecting the app's cash network to AI assistants, bots, or paid APIs is a possible
@@ -75,8 +79,8 @@ For example, an assistant could eventually help a user request MXN cash, discove
 a provider, and follow an escrow-backed exchange. This is an illustrative scenario,
 not a currently supported single API call. Provider names, distances, reputation
 scores, and transaction counts in earlier examples were illustrative, not evidence
-of a live network or verified on-chain reputation. Cross-chain funding and automated
-coordination would require further integration and validation. Escrow also cannot
+of a live network or verified on-chain reputation. Automated coordination would
+require further integration and validation. Escrow also cannot
 guarantee that neither participant can cheat during physical cash handover.
 
 ## What is in the app?
@@ -147,6 +151,7 @@ MicoPay does not take custody of user funds in the wallet or the cash network.
 | [`micopay/contracts/`](./micopay/contracts) | App escrow contract and network deployment notes. |
 | [`micopay/sql/`](./micopay/sql) | PostgreSQL schema and migrations. |
 | [`micopay/scripts/`](./micopay/scripts) | App development and operational utilities. |
+| [`cctp/`](./cctp) | USDC from other networks to Stellar through CCTP V2 (testnet), with a verifier. |
 | [`docs/`](./docs) | Indexed product, architecture, operations, audit, and historical documentation. |
 
 The backend runs on **AWS ECS**, with images in **ECR**, PostgreSQL in **RDS**,
