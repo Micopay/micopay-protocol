@@ -21,7 +21,7 @@
     "sep10SigningKey": "GDMFICTIX6KTZS3Q6XG32WK4FKD564KD6TH4OV57RZRZVIY2SVLIZA3F",
     "sep10HomeDomain": "app.micopay.com.mx",
     "sep10WebAuthDomain": "api-testnet.micopay.app",
-    "usdcIssuer": "GADK7SUS7NHIGERQBKF7R67A5DNIEFWG4YKNHLTQM5JN4KP2QISMJSHG",
+    "usdcIssuer": "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
     "cetesIssuer": "GCRYUGD5NVARGXT56XEZI5CIFCQETYHAPQQTHO2O3IQZTHDH4LATMYWC",
     "escrowAssets": ["USDC", "XLM"],
     "friendbotUrl": "https://friendbot.stellar.org"

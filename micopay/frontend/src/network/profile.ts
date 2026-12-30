@@ -55,7 +55,15 @@ export function defaultNetwork(): StellarNetwork {
   return parseNetwork(import.meta.env.VITE_DEFAULT_NETWORK) ?? 'PUBLIC';
 }
 
+/**
+ * La pagina publica de pago (`/#/pagar`) solo existe en testnet. Quien la abre
+ * no tiene la app ni eligio red: se fija aqui, sin guardarla como su eleccion.
+ */
+export const enPaginaDePago = (): boolean =>
+  typeof window !== 'undefined' && /^#\/pagar(\?|$)/.test(window.location.hash);
+
 export function readSelectedNetwork(): StellarNetwork {
+  if (enPaginaDePago()) return 'TESTNET';
   try {
     return parseNetwork(localStorage.getItem(NETWORK_STORAGE_KEY)) ?? defaultNetwork();
   } catch {

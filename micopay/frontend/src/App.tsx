@@ -93,7 +93,7 @@ import { IS_DEMO_MODE } from "./utils/demoMode";
 import { OPEN_TRADE_STATUSES, pickReusableTrade } from "./utils/reusableTrade";
 import { DEFAULT_ESCROW_ASSET_KEY, OTRA_RED_ASSET_KEY, getEscrowAssetOption } from "./constants/escrowAssets";
 import { startPush, PUSH_PERMISSION_GRANTED_EVENT } from "./lib/push";
-import { IS_TESTNET, PROFILE } from "./network/profile";
+import { IS_TESTNET, PROFILE, enPaginaDePago } from "./network/profile";
 import { TestnetStripe } from "./components/NetworkSelector";
 import { backendNetworkMismatch } from "./network/backendNetwork";
 import { switchNetwork } from "./network/switchNetwork";
@@ -1040,6 +1040,12 @@ const HIDE_BOTTOMNAV_ROUTES = new Set([
 // The signing screen is a standalone deep-link UI.
 const HIDE_BOTTOMNAV_PREFIX = ['/sign-request/'];
 
+/** El enlace se abrio con la app ya cargada en mainnet: al recargar, el perfil sale del enlace. */
+function RecargarEnTestnet() {
+  useEffect(() => { if (!IS_TESTNET && enPaginaDePago()) window.location.reload(); }, []);
+  return IS_TESTNET ? <Navigate to="/" replace /> : null;
+}
+
 function BottomNavAdapter() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -1834,7 +1840,7 @@ function App() {
                 {/* Reto Bóveda (Ship It): pagina publica, sin sesion de MicoPay. */}
                 <Route path="/boveda" element={<Boveda />} />
                 {/* Enlace de pago: quien paga no necesita cuenta de MicoPay. */}
-                {EVM_FUNDING_ENABLED ? <Route path="/pagar" element={<Suspense fallback={null}><Pagar /></Suspense>} /> : null}
+                <Route path="/pagar" element={EVM_FUNDING_ENABLED ? <Suspense fallback={null}><Pagar /></Suspense> : <RecargarEnTestnet />} />
                 <Route path="/" element={<ProtectedRoute><HomeRoute /></ProtectedRoute>} />
                 <Route path="/history" element={<ProtectedRoute><HistoryRoute /></ProtectedRoute>} />
                 <Route path="/trade/:id" element={<ProtectedRoute><TradeDetailRoute /></ProtectedRoute>} />

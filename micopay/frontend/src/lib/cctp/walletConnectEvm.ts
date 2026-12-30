@@ -17,7 +17,7 @@ function iniciar(): Promise<Cliente> {
     .then((m) => m.SignClient.init({
       projectId: PROJECT_ID as string,
       customStoragePrefix: 'micopay-origen',
-      metadata: { name: 'MicoPay', description: 'MicoPay', url: 'https://micopay.com.mx', icons: [] },
+      metadata: { name: 'MicoPay', description: 'MicoPay', url: (import.meta.env.VITE_WALLET_OFFICIAL_ORIGIN as string | undefined) || 'https://app.micopay.com.mx', icons: [] },
     }))
     .catch((e: unknown) => { cliente = null; throw e; });
   return cliente;

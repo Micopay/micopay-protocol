@@ -278,3 +278,18 @@ describe('billetera del celular (WalletConnect)', () => {
     expect(disconnect).toHaveBeenCalled();
   });
 });
+
+describe('la pagina de pago fija testnet', () => {
+  afterEach(() => { window.location.hash = ''; });
+  it('aunque la app arranque en mainnet, y sin cambiar lo que eligio la persona', async () => {
+    vi.stubEnv('VITE_DEFAULT_NETWORK', 'PUBLIC');
+    localStorage.setItem('micopay_network', 'PUBLIC');
+    window.location.hash = '#/pagar?id=1';
+    const { ACTIVE_NETWORK } = await import('../network/profile');
+    expect(ACTIVE_NETWORK).toBe('TESTNET');
+    expect(localStorage.getItem('micopay_network')).toBe('PUBLIC');
+    window.location.hash = '#/pagarotro';
+    vi.resetModules();
+    expect((await import('../network/profile')).ACTIVE_NETWORK).toBe('PUBLIC');
+  });
+});

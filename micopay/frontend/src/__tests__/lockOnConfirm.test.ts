@@ -106,7 +106,7 @@ describe('el activo del escrow', () => {
     // tiene USDC y XLM (contracts/TESTNET.md), con el emisor del USDC de pruebas.
     const profiles = JSON.parse(read('network-profiles.json'));
     expect(profiles.TESTNET.escrowAssets).toEqual(['USDC', 'XLM']);
-    expect(profiles.TESTNET.usdcIssuer).toBe('GADK7SUS7NHIGERQBKF7R67A5DNIEFWG4YKNHLTQM5JN4KP2QISMJSHG');
+    expect(profiles.TESTNET.usdcIssuer).toBe('GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5');
     // Y ningun .env lo vuelve a declarar por su lado.
     for (const file of ['.env.testnet', '.env.mainnet', '.env.play', '.env.web', '.env.production']) {
       expect(read(file), file).not.toMatch(/^VITE_ESCROW_ASSETS?(_CODE)?=/m);

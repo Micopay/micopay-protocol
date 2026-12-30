@@ -26,6 +26,7 @@ import { signRequestsRoutes } from './routes/sign-requests.js';
 import { paymentRoutes } from './routes/payments.js';
 import { clientErrorRoutes } from './routes/client-errors.js';
 import { jwksRoutes } from './routes/jwks.js';
+import { cctpRoutes } from './routes/cctp.js';
 import { bankWithdrawRoutes } from './routes/bank-withdraw.js';
 import { bankWithdrawWebhookRoutes } from './routes/bank-withdraw-webhooks.js';
 import { AppError, KycTierInsufficientError } from './utils/errors.js';
@@ -323,6 +324,8 @@ app.register(paymentRoutes, { prefix: '' });
 // (docs/AUDIT_MOBILE_MAINNET.md §6, "Ruta backend definida pero no registrada").
 app.register(clientErrorRoutes, { prefix: '' });
 app.register(jwksRoutes, { prefix: '' });
+// Solo testnet: validateConfig no deja arrancar mainnet con CCTP_UPSTREAM.
+if (config.cctpUpstream) app.register(cctpRoutes(config.cctpUpstream));
 if (mainnetOnly) {
   app.register(bankWithdrawRoutes, { prefix: '' });
   app.register(bankWithdrawWebhookRoutes, { prefix: '' });

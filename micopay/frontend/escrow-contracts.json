@@ -1,5 +1,5 @@
 {
-  "_comment": "Escrows de MicoPay que la app acepta firmar. Lo leen Vite (frontend/src/constants/escrowCatalog.ts) y Gradle (android/app/build.gradle). Cada entrada fija red + activo + emisor + SAC + contrato. create=true: se pueden crear operaciones nuevas (lock); create=false: solo se cierran las que ya existen. Cambiar este archivo exige un PR. Verificado en cadena el 2026-12-06 (TokenId de cada instancia); la de USDC de mainnet, el 2026-12-07. Estar aqui no basta para ofrecer un activo: tambien tiene que estar en VITE_ESCROW_ASSETS.",
+  "_comment": "Escrows de MicoPay que la app acepta firmar. Lo leen Vite (frontend/src/constants/escrowCatalog.ts) y Gradle (android/app/build.gradle). Cada entrada fija red + activo + emisor + SAC + contrato. create=true: se pueden crear operaciones nuevas (lock); create=false: solo se cierran las que ya existen. Cambiar este archivo exige un PR. Verificado en cadena el 2026-12-06 (TokenId de cada instancia); la de USDC de mainnet, el 2026-12-07; la de USDC de Circle en testnet, el 2026-12-29. Estar aqui no basta para ofrecer un activo: tambien tiene que estar en VITE_ESCROW_ASSETS.",
   "PUBLIC": [
     {
       "contract": "CCM4E3DA6QKAQOJYHH5UQ3AFXIUVYDDTBWTPLKAHYJK6ASATVVZZP3KO",
@@ -18,11 +18,18 @@
   ],
   "TESTNET": [
     {
+      "contract": "CC3E43HJSIEE2ZLYRVARAK7FNEEV22QWD6ORNPPVDYZCQWJA2RWZFBT7",
+      "asset": "USDC",
+      "issuer": "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+      "sac": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+      "create": true
+    },
+    {
       "contract": "CALS46FVLSLLPASFHAZVRCSQCUFUSKW64547L6OUDLLPEORKNCXDUDH3",
       "asset": "USDC",
       "issuer": "GADK7SUS7NHIGERQBKF7R67A5DNIEFWG4YKNHLTQM5JN4KP2QISMJSHG",
       "sac": "CCVAWF4XCJ5DLXHOFGO4TDEQBR6VJTIE5JYCZTXHCDULZ4XYH4GCVD23",
-      "create": true
+      "create": false
     },
     {
       "contract": "CCX5E4ALJ5J5ZUOW7ZKXYDJ23ZREKDWYR6JR62NBOSTHUQ3LIGKG6GU4",
