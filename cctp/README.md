@@ -119,7 +119,7 @@ To cash out, open "Convertir a efectivo", choose "USDC desde otra red" and conne
 - **The cash and the agent are simulated.** In the demo the agent is a script and its identity is approved by hand in the local database. Its on-chain transactions are real.
 - **Testnet only.** The app lets you switch networks; these options exist only on testnet. Mainnet does not show them, and its escrow and USDC did not change.
 - **The name in a payment link is not verified.** Creating one does not require signing in yet, so someone could use another person's name with their own account. The page shows the account next to the name, and stops if the link was changed after it was created. This has to be closed before mainnet.
-- **WalletConnect is not proven with a real payment.** Connecting through it works (tested over the real relay with a test wallet), but no transfer has been signed that way yet, and it has not been tried on a phone.
+- **WalletConnect was tried on one phone, with MetaMask on Base Sepolia.** Other wallets and networks have not been tried that way.
 - **Before mainnet:** check limits with the server before moving money, require a session to create payment links, and an audit.
 
 Starting point: the EVM to Stellar example in Circle's [CCTP documentation](https://developers.circle.com/cctp).

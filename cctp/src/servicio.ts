@@ -11,11 +11,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
-import { decodeFunctionData, type Hash, type Hex } from 'viem';
+import type { Hash, Hex } from 'viem';
 import { abrirAlmacen } from './almacen.js';
-import { REDES, TOKEN_MESSENGER, type ClaveRed } from './redes.js';
-import { cliente, messengerAbi } from './quema.js';
-import { armarHook } from './mensaje.js';
+import { REDES, type ClaveRed } from './redes.js';
+import { cliente, quemaEnRecibo } from './quema.js';
 import { acunar, consultarIris, renovar, vencido } from './relayer.js';
 import { dormir, revisarDestino } from './stellar.js';
 
@@ -44,6 +43,9 @@ const relayer = Keypair.fromSecret(
 const almacen = abrirAlmacen(DIR);
 const envios = await almacen.cargar<Envio>('envios');
 const cobros = await almacen.cargar<Cobro>('cobros');
+// Al arrancar se revisan otra vez los descartados: una version anterior rechazaba
+// las quemas hechas por cuentas inteligentes. Se validan igual que uno nuevo.
+for (const e of envios.values()) if (e.estado === 'fallo' && e.detalle === 'no-corresponde') e.estado = 'esperando';
 async function cambiar(e: Envio, estado: Estado, extra: Partial<Envio> = {}): Promise<void> {
   if (e.estado !== estado) console.log(`${new Date().toISOString().slice(11, 19)} ${e.id.slice(0, 10)} ${e.red}: ${estado}`);
   Object.assign(e, { detalle: undefined }, extra, { estado });
@@ -60,16 +62,8 @@ async function revisarRecibo(e: Envio): Promise<void> {
     return;
   }
   if (recibo.status !== 'success') return cambiar(e, 'fallo', { detalle: 'revertida' });
-  const tx = await pub.getTransaction({ hash: e.tx });
-  try {
-    if (tx.to?.toLowerCase() !== TOKEN_MESSENGER.toLowerCase()) throw new Error('otro contrato');
-    const { functionName, args } = decodeFunctionData({ abi: messengerAbi, data: tx.input });
-    if (functionName !== 'depositForBurnWithHook') throw new Error('otra funcion');
-    if (args[7].toLowerCase() !== armarHook(e.destino, e.id)) throw new Error('otro envio');
-    if (args[0] < MINIMO) throw new Error('monto minimo');
-  } catch {
-    return cambiar(e, 'fallo', { detalle: 'no-corresponde' });
-  }
+  const quema = quemaEnRecibo(recibo.logs, e.destino, e.id);
+  if (!quema || quema.amount < MINIMO) return cambiar(e, 'fallo', { detalle: 'no-corresponde' });
   await cambiar(e, 'quemado');
 }
 

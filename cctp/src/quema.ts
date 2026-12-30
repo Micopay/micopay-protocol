@@ -1,6 +1,6 @@
 import {
-  createPublicClient, defineChain, erc20Abi, http, parseAbi,
-  type Address, type Hash, type Hex, type PublicClient, type WalletClient,
+  createPublicClient, defineChain, erc20Abi, http, parseAbi, parseEventLogs,
+  type Address, type Hash, type Hex, type Log, type PublicClient, type WalletClient,
 } from 'viem';
 import { DOMINIO_STELLAR, STELLAR, TOKEN_MESSENGER, type Red } from './redes.js';
 import { armarHook, contratoABytes32 } from './mensaje.js';
@@ -99,6 +99,17 @@ export async function quemar(red: Red, wallet: WalletClient, e: Envio, avisar: A
 }
 
 /**
+ * La quema de este envio dentro de un recibo. Se mira el evento de Circle y no a
+ * quien se llamo: una cuenta inteligente (MetaMask) la manda por otro contrato.
+ */
+export function quemaEnRecibo(logs: Log[], destino: string, id: Hex): { amount: bigint } | null {
+  const hook = armarHook(destino, id);
+  const propios = logs.filter((l) => l.address.toLowerCase() === TOKEN_MESSENGER.toLowerCase());
+  return parseEventLogs({ abi: messengerAbi, eventName: 'DepositForBurn', logs: propios })
+    .find((l) => l.args.hookData.toLowerCase() === hook)?.args ?? null;
+}
+
+/**
  * Busca en la cadena un envio cuyo hash se perdio (se cerro la app justo despues
  * de firmar). El id va en el hook, asi que no se confunde con otro envio.
  */
@@ -106,8 +117,9 @@ export async function buscarQuema(red: Red, cuenta: Address, destino: string, id
   const pub = cliente(red);
   const hook = armarHook(destino, id);
   const fin = await pub.getBlockNumber();
-  for (let desde = desdeBloque; desde <= fin; desde += 2000n) {
-    const hasta = desde + 1999n < fin ? desde + 1999n : fin;
+  for (let desde = desdeBloque; desde <= fin; desde += red.tramo) {
+    const tope = desde + red.tramo - 1n;
+    const hasta = tope < fin ? tope : fin;
     const eventos = await pub.getContractEvents({
       address: TOKEN_MESSENGER, abi: messengerAbi, eventName: 'DepositForBurn',
       args: { depositor: cuenta, burnToken: red.usdc }, fromBlock: desde, toBlock: hasta,
