@@ -27,7 +27,7 @@ beforeEach(async () => {
   const { default: i18n } = await import('../i18n');
   await i18n.changeLanguage('es');
 });
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.doUnmock('../services/api'); vi.doUnmock('../lib/cctp/quema'); vi.doUnmock('../lib/cctp/billeteraEvm'); vi.doUnmock('../lib/cctp/cuentaStellar'); });
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.doUnmock('../services/api'); vi.doUnmock('../lib/cctp/quema'); vi.doUnmock('../lib/cctp/billeteraEvm'); vi.doUnmock('../lib/cctp/cuentaStellar'); vi.doUnmock('@walletconnect/sign-client'); });
 
 describe('copias del motor', () => {
   it.each(['redes', 'mensaje', 'quema'])('%s.ts es igual al de cctp/src', (f) => {
@@ -232,5 +232,49 @@ describe('enlace de pago', () => {
   it('se detiene si el servicio no conoce el enlace', async () => {
     await pagar(null);
     expect(await screen.findByText(/no es válido o fue modificado/)).toBeInTheDocument();
+  });
+});
+
+describe('billetera del celular (WalletConnect)', () => {
+  const CUENTA = '0x8E02CEb46daF88b0c2fcc180cf618b74E0bDD6E2';
+  async function conectar(cuentas: string[], request = vi.fn(async () => TX as unknown)) {
+    vi.stubEnv('VITE_WALLETCONNECT_PROJECT_ID', 'prueba');
+    const oyentes: Record<string, (e: { topic: string }) => void> = {};
+    const disconnect = vi.fn(async () => {});
+    vi.doMock('@walletconnect/sign-client', () => ({ SignClient: { init: async () => ({
+      connect: async () => ({ uri: 'wc:prueba', approval: async () => ({ topic: 'T', peer: { metadata: { name: 'MetaMask' } }, namespaces: { eip155: { accounts: cuentas } } }) }),
+      request, disconnect, on: (e: string, f: (x: { topic: string }) => void) => { oyentes[e] = f; },
+    }) } }));
+    const { conectarWc } = await import('../lib/cctp/walletConnectEvm');
+    const alEnlace = vi.fn(); const alCerrarse = vi.fn();
+    return { sesion: conectarWc(alEnlace, alCerrarse), alEnlace, alCerrarse, request, disconnect, oyentes };
+  }
+  const pedir = (s: { provider: { request: unknown } }, method: string, params?: unknown) => (s.provider.request as (a: object) => Promise<unknown>)({ method, params });
+
+  it('firma en la red elegida y solo ofrece las redes aprobadas', async () => {
+    const { sesion, alEnlace, request, oyentes, alCerrarse } = await conectar([`eip155:84532:${CUENTA}`, `eip155:80002:${CUENTA}`]);
+    const s = await sesion;
+    expect(alEnlace).toHaveBeenCalledWith('wc:prueba');
+    expect(s.redes).toEqual(['base', 'polygon']);
+    await pedir(s, 'wallet_switchEthereumChain', [{ chainId: '0x13882' }]);
+    await pedir(s, 'eth_sendTransaction', [{}]);
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ topic: 'T', chainId: 'eip155:80002' }));
+    await expect(pedir(s, 'wallet_switchEthereumChain', [{ chainId: '0xaa36a7' }])).rejects.toMatchObject({ code: 4901 });
+    oyentes.session_delete!({ topic: 'otra' });
+    expect(alCerrarse).not.toHaveBeenCalled();
+    oyentes.session_delete!({ topic: 'T' });
+    expect(alCerrarse).toHaveBeenCalled();
+  });
+  it('solo un no explicito cuenta como cancelado; un corte no', async () => {
+    const request = vi.fn().mockRejectedValueOnce({ code: 5000 }).mockRejectedValueOnce(new Error('Request expired'));
+    const s = await (await conectar([`eip155:84532:${CUENTA}`], request)).sesion;
+    const { rechazo } = await import('../lib/cctp/billeteraEvm');
+    expect(rechazo(await pedir(s, 'eth_sendTransaction', [{}]).catch((e) => e))).toBe(true);
+    expect(rechazo(await pedir(s, 'eth_sendTransaction', [{}]).catch((e) => e))).toBe(false);
+  });
+  it('sin ninguna de las cinco redes, cierra la sesion', async () => {
+    const { sesion, disconnect } = await conectar([`eip155:1:${CUENTA}`]);
+    await expect(sesion).rejects.toThrow('Ninguna');
+    expect(disconnect).toHaveBeenCalled();
   });
 });

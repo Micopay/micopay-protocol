@@ -34,7 +34,7 @@ echo "Backend en http://localhost:3002"
 echo "Servicio de envios en http://localhost:3010"
 npx tsx src/servicio.ts > data/servicio.log 2>&1 &
 echo "App en http://localhost:5181"
-(cd "$RAIZ/micopay/frontend" && env VITE_DEFAULT_NETWORK=TESTNET VITE_API_URL=http://localhost:3002 \
+(cd "$RAIZ/micopay/frontend" && env $(grep -h '^VITE_WALLETCONNECT_PROJECT_ID=' .env.testnet) VITE_DEFAULT_NETWORK=TESTNET VITE_API_URL=http://localhost:3002 \
   VITE_DEV_USDC_ISSUER="$EMISOR" VITE_ENABLE_EVM_FUNDING=true VITE_CCTP_SERVICE_URL=http://localhost:3010 \
   VITE_ESCROW_CATALOG_EXTRA="[{\"contract\":\"$ESCROW\",\"asset\":\"USDC\",\"issuer\":\"$EMISOR\",\"sac\":\"$SAC\",\"create\":true}]" \
   npx vite --mode development) > data/web.log 2>&1 &

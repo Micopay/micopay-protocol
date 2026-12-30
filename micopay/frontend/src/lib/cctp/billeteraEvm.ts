@@ -10,12 +10,13 @@ import { cadena, cliente } from './quema';
  */
 interface Detalle { info: { uuid: string; name: string; icon: string; rdns: string }; provider: EIP1193Provider }
 export interface Opcion { uuid: string; nombre: string; icono: string }
-export interface Conectada { nombre: string; cuenta: `0x${string}`; saldos: Partial<Record<ClaveRed, bigint>> }
+export interface Conectada { nombre: string; cuenta: `0x${string}`; saldos: Partial<Record<ClaveRed, bigint>>; /** Si la billetera solo aprobo algunas. */ redes?: ClaveRed[] }
 
 const detectadas = new Map<string, Detalle>();
 let opciones: Opcion[] = [];
 let conectada: Conectada | null = null;
 let proveedor: EIP1193Provider | null = null;
+let cerrarSesion: (() => void) | null = null;
 const oyentes = new Set<() => void>();
 const avisar = () => oyentes.forEach((f) => f());
 const suscribir = (f: () => void) => { oyentes.add(f); return () => { oyentes.delete(f); }; };
@@ -36,8 +37,7 @@ export function buscarBilleteras(): void {
   window.dispatchEvent(new Event('eip6963:requestProvider'));
 }
 
-async function leerSaldos(cuenta: `0x${string}`): Promise<Conectada['saldos']> {
-  const claves = Object.keys(REDES) as ClaveRed[];
+async function leerSaldos(cuenta: `0x${string}`, claves = Object.keys(REDES) as ClaveRed[]): Promise<Conectada['saldos']> {
   const r = await Promise.allSettled(claves.map((c) =>
     cliente(REDES[c]).readContract({ address: REDES[c].usdc, abi: erc20Abi, functionName: 'balanceOf', args: [cuenta] })));
   return Object.fromEntries(claves.flatMap((c, i) => { const x = r[i]!; return x.status === 'fulfilled' ? [[c, x.value]] : []; }));
@@ -55,14 +55,28 @@ export async function conectar(uuid: string): Promise<void> {
   avisar();
 }
 
+/** Conectar una billetera del celular; `alEnlace` recibe el codigo de conexion. */
+export async function conectarCelular(alEnlace: (uri: string) => void): Promise<void> {
+  const { conectarWc } = await import('./walletConnectEvm');
+  const s = await conectarWc(alEnlace, () => { if (proveedor === s.provider) olvidar(); });
+  const [cuenta] = await s.provider.request({ method: 'eth_accounts' });
+  const direccion = getAddress(cuenta!);
+  const saldos = await leerSaldos(direccion, s.redes);
+  proveedor = s.provider;
+  cerrarSesion = s.cerrar;
+  conectada = { nombre: s.nombre, cuenta: direccion, saldos, redes: s.redes };
+  avisar();
+}
+
 export async function refrescarSaldos(): Promise<void> {
   if (!conectada) return;
-  const { cuenta } = conectada;
-  const saldos = await leerSaldos(cuenta);
+  const { cuenta, redes } = conectada;
+  const saldos = await leerSaldos(cuenta, redes);
   if (conectada?.cuenta === cuenta) { conectada = { ...conectada, saldos }; avisar(); }
 }
 
-export function desconectar(): void { conectada = null; proveedor = null; avisar(); }
+function olvidar(): void { conectada = null; proveedor = null; cerrarSesion = null; avisar(); }
+export function desconectar(): void { cerrarSesion?.(); olvidar(); }
 
 /** Cliente para firmar, ya puesto en la red pedida; la agrega si la billetera no la tiene. */
 export async function firmarEn(red: Red): Promise<WalletClient> {
