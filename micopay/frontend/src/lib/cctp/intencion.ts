@@ -68,7 +68,24 @@ function almacen<T extends EnvioGuardado>(nombre: string): Almacen<T> {
 }
 
 export const retiroPendiente = almacen<Intencion>('micopay_traer_usdc');
-export const pagoPendiente = almacen<Pago>('micopay_pago_usdc');
+
+const pagos = new Map<string, Almacen<Pago>>();
+/**
+ * Un registro por enlace: un pago anterior, terminado o no, no estorba al de otro
+ * enlace, y el mismo enlace no se paga dos veces.
+ */
+export function pagoDe(cobro: string): Almacen<Pago> {
+  let a = pagos.get(cobro);
+  if (!a) {
+    a = almacen<Pago>(`micopay_pago_usdc_${cobro}`);
+    pagos.set(cobro, a);
+    // Antes habia un solo registro para todos los enlaces.
+    const viejo = almacen<Pago>('micopay_pago_usdc');
+    const v = viejo.leer();
+    if (v?.cobro === cobro && !a.leer()) { try { a.guardar(v); viejo.borrar(); } catch { /* sin espacio: se queda donde estaba */ } }
+  }
+  return a;
+}
 
 /** Hay dinero en camino o por revisar: no se puede empezar otro envio. */
 export const enCurso = (i: EnvioGuardado | null): boolean => i !== null && i.paso !== 'permiso';

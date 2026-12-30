@@ -9,6 +9,7 @@ import { desconectar, redQueAlcanza } from '../../lib/cctp/billeteraEvm';
 import ActivarRed from './ActivarRed';
 import ConectarBilletera from './ConectarBilletera';
 import { Aviso } from './piezas-base';
+import { esCelular } from '../../lib/cctp/walletConnectEvm';
 import { comision6, corta, pago6, tengo6 } from './formato';
 
 /* Lo que comparten el retiro y la pagina de pago. */
@@ -34,9 +35,14 @@ export function Aprobar({ neto6, llegaA, nota, monto: m, envio, onEnviar }: {
   if (!conectada) return <ConectarBilletera />;
   if (envio.firma) {
     return (
-      <p role="status" className="rounded-sm border-2 border-tinta bg-verde-suave p-4 font-bold">
-        {t(envio.firma === 'permiso' ? 'otraRed.step1' : envio.firma === 'quema' ? 'otraRed.step2' : 'otraRed.preparing', { wallet: conectada.nombre })}
-      </p>
+      <div className="space-y-4">
+        <p role="status" className="rounded-sm border-2 border-tinta bg-verde-suave p-4 font-bold">
+          {t(envio.firma === 'permiso' ? 'otraRed.step1' : envio.firma === 'quema' ? 'otraRed.step2' : 'otraRed.preparing', { wallet: conectada.nombre })}
+        </p>
+        {conectada.app && envio.firma !== 'preparando' && esCelular() ? (
+          <a href={conectada.app} className="flex min-h-12 items-center justify-center rounded-sm border-2 border-tinta bg-papel px-4 text-base font-bold">{t('otraRed.openNamed', { wallet: conectada.nombre })}</a>
+        ) : null}
+      </div>
     );
   }
   // Tiene el USDC, pero la billetera no compartio esa red.

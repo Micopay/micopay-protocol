@@ -227,6 +227,25 @@ describe('enlace de pago', () => {
     expect(screen.getByText('MicoPay no puede mover tu dinero.')).toBeInTheDocument();
     expect(screen.getByText(/No uses dinero real/)).toBeInTheDocument();
   });
+  it.each(['llego', 'enviado'])('un pago anterior (%s) de otro enlace no impide pagar este', async (paso) => {
+    const cuenta = '0x617BAcF3Ef38B1591220BFfdb031d09855A3E476' as const;
+    const { networkScopedKey } = await import('../network/profile');
+    const viejo = { id: `0x${'33'.repeat(16)}`, cobro: `0x${'44'.repeat(16)}`, destino: G, red: 'base', cuenta, amount: '1000157', maxFee: '157', paso, tx: TX, desdeBloque: '1', creado: 1 };
+    const quemar = vi.fn(async (_r: unknown, _w: unknown, _e: unknown, avisar: (p: string, h?: string) => void) => { avisar('quema'); avisar('quema', TX); return TX; });
+    vi.doMock('../lib/cctp/quema', async (real) => ({ ...(await real<object>()), quemar, comisionBps: async () => 1, cliente: () => ({ getBlockNumber: async () => 7n }) }));
+    const conectada = { nombre: 'MetaMask', cuenta, saldos: { base: 30_000_000n } };
+    vi.doMock('../lib/cctp/billeteraEvm', async (real) => ({ ...(await real<object>()), useConectada: () => conectada, useOpciones: () => [], buscarBilleteras: () => {}, firmarEn: async () => ({}), refrescarSaldos: async () => {} }));
+    encender();
+    localStorage.setItem(networkScopedKey('micopay_pago_usdc'), JSON.stringify(viejo));
+    localStorage.setItem('micopay_pago_usdc', JSON.stringify(viejo));
+    await pagar({ ...cobro, pagos: [] });
+    fireEvent.click(await screen.findByRole('button', { name: 'Aprobar en MetaMask' }));
+    await waitFor(() => expect(quemar).toHaveBeenCalledTimes(1));
+    const { pagoDe } = await import('../lib/cctp/intencion');
+    expect(pagoDe(cobro.id).leer()).toMatchObject({ cobro: cobro.id, tx: TX });
+    // El anterior se conserva y se recupera al abrir su enlace.
+    expect(pagoDe(viejo.cobro).leer()).toMatchObject({ paso, tx: TX });
+  });
   it('se detiene si el enlace no coincide con el servicio', async () => {
     await pagar({ ...cobro, neto6: '5000000', pagos: [] });
     expect(await screen.findByText(/no es válido o fue modificado/)).toBeInTheDocument();
