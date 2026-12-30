@@ -15,7 +15,7 @@ Built for Stellar Hacks: Full Orbit. **Testnet only.**
 
 - **Web:** [app.micopay.com.mx](https://app.micopay.com.mx). Choose Testnet in the network selector. A payment link opens on testnet by itself.
 - **Transfer service:** [api-testnet.micopay.app/cctp/health](https://api-testnet.micopay.app/cctp/health)
-- **To pay you need** a wallet with test networks and test USDC from [faucet.circle.com](https://faucet.circle.com). Wallets that only offer main networks are refused: Uniswap Wallet on Android answered that MicoPay asked for unsupported networks.
+- **To pay you need** a wallet with test networks and test USDC from [faucet.circle.com](https://faucet.circle.com). Wallets that only offer main networks are refused: Uniswap Wallet on Android answered that MicoPay asked for unsupported networks. A wallet connected by phone only shares the networks it already has, so Base Sepolia must be added to it first; the app shows the details to copy.
 
 ## Check it without keys or funds
 

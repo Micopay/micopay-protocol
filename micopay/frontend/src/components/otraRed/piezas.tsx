@@ -5,6 +5,8 @@ import { REDES, type ClaveRed } from '../../lib/cctp/redes';
 import type { EnvioGuardado } from '../../lib/cctp/intencion';
 import type { EnvioServicio } from '../../lib/cctp/servicio';
 import type { useEnvio, useMonto } from '../../lib/cctp/useEnvio';
+import { desconectar, redQueAlcanza } from '../../lib/cctp/billeteraEvm';
+import ActivarRed from './ActivarRed';
 import ConectarBilletera from './ConectarBilletera';
 import { Aviso } from './piezas-base';
 import { comision6, corta, pago6, tengo6 } from './formato';
@@ -37,6 +39,8 @@ export function Aprobar({ neto6, llegaA, nota, monto: m, envio, onEnviar }: {
       </p>
     );
   }
+  // Tiene el USDC, pero la billetera no compartio esa red.
+  const porActivar = red === null ? redQueAlcanza(conectada.saldos, neto6) : null;
   return (
     <div className="space-y-4">
       <ConectarBilletera mostrarSaldo={false} />
@@ -44,20 +48,30 @@ export function Aprobar({ neto6, llegaA, nota, monto: m, envio, onEnviar }: {
         <legend className="mb-2 text-[13px] font-bold text-gris">{t('otraRed.whichNetwork')}</legend>
         <div className="divide-y-2 divide-tinta rounded-sm border-2 border-tinta bg-papel">
           {(Object.keys(REDES) as ClaveRed[]).map((c) => {
-            const saldo = conectada.saldos[c] ?? 0n;
-            const alcanza = saldo >= neto6;
+            const saldo = conectada.saldos[c];
+            const activa = conectada.redes?.includes(c) ?? true;
+            const alcanza = activa && saldo !== undefined && saldo >= neto6;
             return (
               <label key={c} className={`flex min-h-12 items-center gap-3 px-3 ${alcanza ? 'cursor-pointer' : 'opacity-50'}`}>
                 <input type="radio" name="red-origen" value={c} checked={red === c} disabled={!alcanza} onChange={() => setRed(c)} className="h-4 w-4 accent-tinta" />
                 <span className="flex-1 font-bold">{REDES[c].nombre}</span>
-                <span className="num text-[13px] text-gris">{saldo > 0n ? `${tengo6(saldo)} USDC` : t('otraRed.insufficient')}</span>
+                <span className="num text-right text-[13px] text-gris">
+                  {saldo === undefined ? t('otraRed.unread') : saldo > 0n ? `${tengo6(saldo)} USDC` : t('otraRed.insufficient')}
+                  {saldo && !activa ? <span className="block">{t('otraRed.notActive')}</span> : null}
+                </span>
               </label>
             );
           })}
         </div>
       </fieldset>
       {m.falla ? <Aviso>{t('otraRed.errGeneric')}</Aviso> : null}
-      {red === null ? <p role="alert">{t('otraRed.noUsdc', { units: pago6(neto6) })}</p> : null}
+      {porActivar ? (
+        <>
+          <p role="alert" className="font-bold">{t('otraRed.activateNetwork', { units: tengo6(conectada.saldos[porActivar]!), network: REDES[porActivar].nombre })}</p>
+          <ActivarRed red={porActivar} />
+          <Button type="button" block onClick={desconectar}>{t('otraRed.reconnect')}</Button>
+        </>
+      ) : red === null ? <p role="alert">{t('otraRed.noUsdc', { units: pago6(neto6) })}</p> : null}
       {red && monto ? (
         <>
           <dl className="space-y-2">
