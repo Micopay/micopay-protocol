@@ -15,7 +15,7 @@ export function useMonto(neto6: bigint) {
   const [elegida, setRed] = useState<ClaveRed | null>(null);
   const [bps, setBps] = useState<{ red: ClaveRed; valor: number } | null>(null);
   const [falla, setFalla] = useState(false);
-  const red = elegida ?? (conectada && neto6 > 0n ? redQueAlcanza(conectada.saldos, neto6) : null);
+  const red = elegida ?? (conectada && neto6 > 0n ? redQueAlcanza(conectada.saldos, neto6, conectada.redes) : null);
   useEffect(() => {
     if (!red || bps?.red === red) return;
     let vivo = true;

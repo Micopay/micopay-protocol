@@ -281,6 +281,29 @@ describe('billetera del celular (WalletConnect)', () => {
   });
 });
 
+describe('la billetera no compartio la red', () => {
+  async function pintar(conectada: object) {
+    vi.doMock('../lib/cctp/billeteraEvm', async (real) => ({ ...(await real<object>()), useConectada: () => conectada, useOpciones: () => [], buscarBilleteras: () => {} }));
+    const { Aprobar } = await import('../components/otraRed/piezas');
+    const { useMonto } = await import('../lib/cctp/useEnvio');
+    const Prueba = () => <Aprobar neto6={1_000_000n} llegaA="x" monto={useMonto(1_000_000n)} envio={{ firma: null }} onEnviar={() => {}} />;
+    render(<Prueba />);
+  }
+  const cuenta = '0x617BAcF3Ef38B1591220BFfdb031d09855A3E476';
+  it('dice cuanto tiene y como activarla, sin dejar elegirla', async () => {
+    await pintar({ nombre: 'MetaMask', cuenta, saldos: { base: 3_000_000n, ethereum: 0n }, redes: ['ethereum'] });
+    expect(screen.getByRole('alert')).toHaveTextContent('Tienes 3.00 USDC, pero falta activar Base Sepolia');
+    expect(screen.getByTestId('activar-red')).toHaveTextContent('84532');
+    expect(screen.getByDisplayValue('base')).toBeDisabled();
+    expect(screen.queryByText(/no tiene suficiente USDC/)).toBeNull();
+  });
+  it('un saldo que no se pudo leer no se presenta como que no alcanza', async () => {
+    await pintar({ nombre: 'MetaMask', cuenta, saldos: { ethereum: 0n, avalanche: 0n, arbitrum: 0n, polygon: 0n } });
+    expect(screen.getAllByText('No pudimos leer tu saldo')).toHaveLength(1);
+    expect(screen.queryByTestId('activar-red')).toBeNull();
+  });
+});
+
 describe('billetera sin redes de prueba', () => {
   it('lo distingue de una conexion fallida', async () => {
     vi.stubEnv('VITE_WALLETCONNECT_PROJECT_ID', 'prueba');

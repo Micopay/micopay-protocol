@@ -37,7 +37,9 @@ export function buscarBilleteras(): void {
   window.dispatchEvent(new Event('eip6963:requestProvider'));
 }
 
-async function leerSaldos(cuenta: `0x${string}`, claves = Object.keys(REDES) as ClaveRed[]): Promise<Conectada['saldos']> {
+/** Una red que no contesta queda sin saldo (no en cero). */
+async function leerSaldos(cuenta: `0x${string}`): Promise<Conectada['saldos']> {
+  const claves = Object.keys(REDES) as ClaveRed[];
   const r = await Promise.allSettled(claves.map((c) =>
     cliente(REDES[c]).readContract({ address: REDES[c].usdc, abi: erc20Abi, functionName: 'balanceOf', args: [cuenta] })));
   return Object.fromEntries(claves.flatMap((c, i) => { const x = r[i]!; return x.status === 'fulfilled' ? [[c, x.value]] : []; }));
@@ -61,7 +63,8 @@ export async function conectarCelular(alEnlace: (uri: string) => void): Promise<
   const s = await conectarWc(alEnlace, () => { if (proveedor === s.provider) olvidar(); });
   const [cuenta] = await s.provider.request({ method: 'eth_accounts' });
   const direccion = getAddress(cuenta!);
-  const saldos = await leerSaldos(direccion, s.redes);
+  // Todas, no solo las aprobadas: asi se le puede decir cual le falta activar.
+  const saldos = await leerSaldos(direccion);
   proveedor = s.provider;
   cerrarSesion = s.cerrar;
   conectada = { nombre: s.nombre, cuenta: direccion, saldos, redes: s.redes };
@@ -70,8 +73,8 @@ export async function conectarCelular(alEnlace: (uri: string) => void): Promise<
 
 export async function refrescarSaldos(): Promise<void> {
   if (!conectada) return;
-  const { cuenta, redes } = conectada;
-  const saldos = await leerSaldos(cuenta, redes);
+  const { cuenta } = conectada;
+  const saldos = await leerSaldos(cuenta);
   if (conectada?.cuenta === cuenta) { conectada = { ...conectada, saldos }; avisar(); }
 }
 
@@ -103,8 +106,8 @@ export function rechazo(e: unknown): boolean {
 }
 
 /** La red propuesta: la primera que alcanza; las rapidas y baratas van primero en `REDES`. */
-export const redQueAlcanza = (s: Conectada['saldos'], minimo: bigint): ClaveRed | null =>
-  (Object.keys(REDES) as ClaveRed[]).find((c) => (s[c] ?? 0n) >= minimo && (s[c] ?? 0n) > 0n) ?? null;
+export const redQueAlcanza = (s: Conectada['saldos'], minimo: bigint, redes?: ClaveRed[]): ClaveRed | null =>
+  (Object.keys(REDES) as ClaveRed[]).find((c) => (redes?.includes(c) ?? true) && (s[c] ?? 0n) >= minimo && (s[c] ?? 0n) > 0n) ?? null;
 /** La red con mas USDC, para mostrar un saldo antes de saber cuanto se necesita. */
 export const redConMas = (s: Conectada['saldos']): ClaveRed | null =>
   (Object.keys(REDES) as ClaveRed[]).reduce<ClaveRed | null>((m, c) => ((s[c] ?? 0n) > (m ? s[m] ?? 0n : 0n) ? c : m), null);

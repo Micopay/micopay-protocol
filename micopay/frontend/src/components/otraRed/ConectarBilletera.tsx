@@ -5,6 +5,7 @@ import { Button } from '../ui';
 import { REDES } from '../../lib/cctp/redes';
 import { buscarBilleteras, conectar, conectarCelular, desconectar, rechazo, redConMas, useConectada, useOpciones } from '../../lib/cctp/billeteraEvm';
 import { HAY_WALLETCONNECT, SinRedes, esCelular } from '../../lib/cctp/walletConnectEvm';
+import ActivarRed from './ActivarRed';
 import { corta, tengo6 } from './formato';
 import { Nota } from './piezas-base';
 
@@ -15,6 +16,8 @@ export default function ConectarBilletera({ mostrarSaldo = true }: { mostrarSald
   const conectada = useConectada();
   const [ocupada, setOcupada] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** La billetera no tiene ninguna de las redes. */
+  const [sinRedes, setSinRedes] = useState(false);
   /** Codigo de WalletConnect mientras se espera la aprobacion. */
   const [enlace, setEnlace] = useState<string | null>(null);
   const intento = useRef(0);
@@ -51,8 +54,12 @@ export default function ConectarBilletera({ mostrarSaldo = true }: { mostrarSald
     const vigente = () => intento.current === este;
     setOcupada(true);
     setError(null);
+    setSinRedes(false);
     try { await conectarCelular((uri) => { if (vigente()) setEnlace(uri); }); } catch (e) {
-      if (vigente()) setError(t(rechazo(e) ? 'otraRed.cancelled' : e instanceof SinRedes ? 'otraRed.errNetworks' : 'otraRed.errConnect'));
+      if (vigente()) {
+        setSinRedes(e instanceof SinRedes);
+        setError(t(rechazo(e) ? 'otraRed.cancelled' : e instanceof SinRedes ? 'otraRed.errNetworks' : 'otraRed.errConnect'));
+      }
     } finally { if (vigente()) { setEnlace(null); setOcupada(false); } }
   };
 
@@ -60,7 +67,11 @@ export default function ConectarBilletera({ mostrarSaldo = true }: { mostrarSald
     return (
       <div className="space-y-3 text-[13px]">
         {esCelular() ? (
-          <a href={enlace} className="flex min-h-12 items-center justify-center rounded-sm border-2 border-tinta bg-verde px-4 text-base font-bold text-papel">{t('otraRed.openWallet')}</a>
+          <>
+            {/* Directo a MetaMask: `wc:` lo abre la app que el telefono tenga como predeterminada. */}
+            <a href={`https://metamask.app.link/wc?uri=${encodeURIComponent(enlace)}`} className="flex min-h-12 items-center justify-center rounded-sm border-2 border-tinta bg-verde px-4 text-base font-bold text-papel">{t('otraRed.openMetaMask')}</a>
+            <a href={enlace} className="flex min-h-12 items-center justify-center rounded-sm border-2 border-tinta bg-papel px-4 text-base font-bold">{t('otraRed.openOther')}</a>
+          </>
         ) : (
           <>
             <p className="text-gris">{t('otraRed.scanWallet')}</p>
@@ -97,6 +108,7 @@ export default function ConectarBilletera({ mostrarSaldo = true }: { mostrarSald
         </Button>
       ) : null}
       {error ? <p role="alert" className="text-rojo">{error}</p> : null}
+      {sinRedes ? <ActivarRed red="base" /> : null}
     </div>
   );
 }
