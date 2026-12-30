@@ -53,7 +53,16 @@ Your wallet (MetaMask)          Circle                 Stellar
 ## Evidence on testnet
 
 <!-- evidencia -->
-_Pending._
+5 USDC sent from Base Sepolia on December 29, 2026, then locked and released in the escrow. Handing over the cash is simulated: the test agent claims with the secret from the QR code.
+
+| Step | Transaction |
+|---|---|
+| Burn on Base Sepolia (5.000781 USDC) | [`0x18518611…04816`](https://sepolia.basescan.org/tx/0x185186112ef11eb64ee3ed89e9abe8a1b06b961c2e47750577f460181fa04816) |
+| Mint on Stellar (5.000131 USDC arrived) | [`7288a0cb…8fa47`](https://stellar.expert/explorer/testnet/tx/7288a0cb6435985094aca426de3b32538d834ca9ff89cf47cb5c2b498658fa47) |
+| Lock in the escrow, by the same account | [`02e0f33f…acdace`](https://stellar.expert/explorer/testnet/tx/02e0f33f8a17c266af035a88ba2ee9f3a829dce2c3d41bc6d02acb31566cdace) |
+| Release to the agent | [`31d1cf29…bee71`](https://stellar.expert/explorer/testnet/tx/31d1cf2930fc9be881bed32f5d598c4826f88adff865e1c0cc9d434ffd5bee71) |
+
+Circle confirmed the burn in 6 seconds. `npm run verify` checks all four against the public networks, without keys. Ethereum, Avalanche, Arbitrum and Polygon are configured but have no test transfer yet.
 <!-- /evidencia -->
 
 Escrow: [`CC3E43HJ…FBT7`](https://stellar.expert/explorer/testnet/contract/CC3E43HJSIEE2ZLYRVARAK7FNEEV22QWD6ORNPPVDYZCQWJA2RWZFBT7), the same WASM MicoPay runs on mainnet, initialized with Circle's testnet USDC.
