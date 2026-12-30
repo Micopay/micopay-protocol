@@ -70,7 +70,6 @@ import OfflineQueueStatus from "./components/OfflineQueueStatus";
 
 import {
   registerUser,
-  getAuthToken,
   getCurrentUser,
   lockTrade,
   type LockPhase,
@@ -88,7 +87,8 @@ import {
   TradeHistoryItem,
 } from "./services/api";
 import { readJSON, writeJSON, removeKey, isBackupConfirmed, setBackupConfirmed } from "./services/secureStorage";
-import { ApiError, mapApiError, type MappedApiError } from "./utils/apiError";
+import { mapApiError, type MappedApiError } from "./utils/apiError";
+import { recoverSession } from "./services/session";
 import { IS_DEMO_MODE } from "./utils/demoMode";
 import { OPEN_TRADE_STATUSES, pickReusableTrade } from "./utils/reusableTrade";
 import { DEFAULT_ESCROW_ASSET_KEY, OTRA_RED_ASSET_KEY, getEscrowAssetOption } from "./constants/escrowAssets";
@@ -113,29 +113,6 @@ const ACTIVE_TRADE_STORAGE_KEY = "micopay_active_trade_id";
  * alli seria inventar un estado que no existe.
  */
 const ONBOARDING_SEEN_KEY = 'micopay_onboarding_seen';
-
-/**
- * Re-authenticate using the device keypair when a stored session is orphaned
- * (e.g. the backend DB was reset). The device key is the identity, so we can
- * re-register (fresh DB) or re-auth (user still exists) without user friction.
- */
-async function recoverSession(username: string): Promise<UserData> {
-  try {
-    return await registerUser(username);
-  } catch (e: unknown) {
-    // registerUser throws an ApiError, not a raw Axios error, so the old
-    // `e.response.status === 409` check never matched and recovery fell
-    // through to a rethrow. Match on the backend code instead.
-    if (e instanceof ApiError && e.code === 'ADDRESS_ALREADY_REGISTERED') {
-      // This device already has an account — refresh the token instead.
-      const token = await getAuthToken();
-      const profile = await getCurrentUser(token);
-      return { ...(profile as any), token } as UserData;
-    }
-    throw e;
-  }
-}
-
 
 type Flow = "cashout" | "deposit" | null;
 
@@ -1459,7 +1436,7 @@ function App() {
           // Validate the stored session; self-heal if the backend no longer
           // knows this user (e.g. its DB was recreated → orphaned token → 401).
           try {
-            const profile = await getCurrentUser(stored.token);
+            const profile = await getCurrentUser(stored.token, { sinRedirigir: true });
             // Self-heal stale sessions cached with the wrong id (older builds
             // stored the username as `id` instead of the real backend user id).
             const fresh: UserData = { id: profile.id, username: profile.username, token: stored.token };

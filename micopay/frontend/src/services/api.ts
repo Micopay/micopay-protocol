@@ -16,6 +16,10 @@ import { PROFILE } from '../network/profile';
 import { assertResponseNetwork, installNetworkCheck } from '../network/backendNetwork';
 
 
+declare module 'axios' {
+  interface AxiosRequestConfig { sinRedirigir?: boolean }
+}
+
 const BASE_URL = PROFILE.apiUrl;
 
 const http = axios.create({ baseURL: BASE_URL });
@@ -725,8 +729,10 @@ export async function getPaymentHistory(token: string): Promise<PaymentHistoryIt
 
 export async function getCurrentUser(
     token: string,
+    /** Quien llama renueva la sesion: un 401 no debe mandar a la pantalla de entrar. */
+    opciones: { sinRedirigir?: boolean } = {},
 ): Promise<CurrentUserProfile> {
-  const res = await http.get("/users/me", authHeaders(token));
+  const res = await http.get("/users/me", { ...authHeaders(token), sinRedirigir: opciones.sinRedirigir });
   return res.data.user;
 }
 
@@ -1266,7 +1272,7 @@ export async function regenerateRampOrderTx(orderId: string, token: string): Pro
 http.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
+    if (error.response?.status === 401 && !error.config?.sinRedirigir) {
       removeKey('micopay_user');
       window.location.href = '/#/login';
     }

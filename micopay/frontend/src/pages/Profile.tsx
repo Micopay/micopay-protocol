@@ -85,7 +85,7 @@ const Profile = ({ token, username, devicePublicKey, onBack, onDeleted, onLogout
       try {
         setLoading(true);
         setError(null);
-        const currentUser = await getCurrentUser(tkn);
+        const currentUser = await getCurrentUser(tkn, { sinRedirigir: true });
         if (!cancelled) setProfile(currentUser);
       } catch (err: any) {
         if (cancelled) return;
