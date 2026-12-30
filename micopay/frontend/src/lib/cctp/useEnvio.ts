@@ -58,7 +58,9 @@ export function useEnvio<T extends EnvioGuardado>(almacen: Almacen<T>) {
     red: ClaveRed; monto: { amount: bigint; maxFee: bigint }; destino: string; cuenta: `0x${string}`;
     extra: Omit<T, keyof EnvioGuardado>;
   }) => {
-    if (firma || enCurso(almacen.leer())) return;
+    if (firma) return;
+    // Nunca en silencio: la persona ya toco el boton.
+    if (enCurso(almacen.leer())) { setError(t('otraRed.errBusy')); return; }
     const { red, monto, destino, cuenta } = p;
     const r = REDES[red];
     setError(null);

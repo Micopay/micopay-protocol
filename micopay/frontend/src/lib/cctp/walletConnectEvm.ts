@@ -33,6 +33,8 @@ export interface SesionWc {
   provider: EIP1193Provider;
   /** Solo las redes que la persona aprobo en su billetera. */
   redes: ClaveRed[];
+  /** Para abrir su app a mano: el navegador puede bloquear la apertura automatica. */
+  app?: string;
   cerrar: () => void;
 }
 
@@ -70,6 +72,9 @@ export async function conectarWc(alEnlace: (uri: string) => void, alCerrarse: ()
   c.on('session_expire', cerrada);
 
   let chainId = REDES[redes[0]!].chainId;
+  // Lo manda la billetera: solo se acepta un esquema de app, nunca codigo.
+  const nativo = peer.metadata.redirect?.native ?? '';
+  const app = /^(?!javascript:|data:|vbscript:)[a-z][a-z0-9+.-]*:\/\//i.test(nativo) ? nativo : undefined;
   const request = async ({ method, params }: { method: string; params?: unknown }): Promise<unknown> => {
     if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [cuenta];
     if (method === 'eth_chainId') return `0x${chainId.toString(16)}`;
@@ -83,11 +88,10 @@ export async function conectarWc(alEnlace: (uri: string) => void, alCerrarse: ()
     if (method !== 'eth_sendTransaction') throw conCodigo(4200, `No disponible: ${method}`);
     const respuesta = c.request({ topic, chainId: `eip155:${chainId}`, request: { method, params } });
     // En el celular la peticion espera en la otra app: se abre sola.
-    const app = peer.metadata.redirect?.native;
     if (app && esCelular()) window.location.href = app;
     // Solo un "no" explicito cuenta como cancelado. Un corte o un vencimiento no:
     // la transaccion pudo salir, y eso se revisa en la cadena.
     return respuesta.catch((e: { code?: number }) => { throw e?.code === 5000 ? conCodigo(4001, 'Rechazada') : e; });
   };
-  return { nombre: peer.metadata.name || 'WalletConnect', provider: { request, on() {}, removeListener() {} } as unknown as EIP1193Provider, redes, cerrar };
+  return { nombre: peer.metadata.name || 'WalletConnect', provider: { request, on() {}, removeListener() {} } as unknown as EIP1193Provider, redes, app, cerrar };
 }

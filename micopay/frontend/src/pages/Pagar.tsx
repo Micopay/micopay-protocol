@@ -9,7 +9,7 @@ import { corta, tengo6 } from '../components/otraRed/formato';
 import { Button } from '../components/ui';
 import { REDES } from '../lib/cctp/redes';
 import { leerCuenta } from '../lib/cctp/cuentaStellar';
-import { enCurso, pagoPendiente } from '../lib/cctp/intencion';
+import { enCurso, pagoDe } from '../lib/cctp/intencion';
 import { leerEnlace, mismoCobro } from '../lib/cctp/enlace';
 import { consultarCobro } from '../lib/cctp/servicio';
 import { useEnvio, useMonto } from '../lib/cctp/useEnvio';
@@ -23,10 +23,11 @@ export default function Pagar() {
   const [estado, setEstado] = useState<'revisando' | 'listo' | 'invalido' | 'sin-red' | 'no-recibe'>(cobro ? 'revisando' : 'invalido');
   const [intento, setIntento] = useState(0);
 
-  const guardado = pagoPendiente.useValor();
+  const almacen = pagoDe(cobro?.id ?? '');
+  const guardado = almacen.useValor();
   const pago = cobro && guardado?.cobro === cobro.id && enCurso(guardado) ? guardado : null;
-  const seguimiento = useSeguimiento(pago, pagoPendiente);
-  const envio = useEnvio(pagoPendiente);
+  const seguimiento = useSeguimiento(pago, almacen);
+  const envio = useEnvio(almacen);
   const neto6 = cobro ? BigInt(cobro.neto6) : 0n;
   const monto = useMonto(neto6);
 

@@ -1899,6 +1899,8 @@
     "connectQr": "Connect with your phone",
     "openMetaMask": "Open in MetaMask",
     "openOther": "Open another wallet",
+    "openNamed": "Open {{wallet}}",
+    "errBusy": "This phone or browser has another transfer in progress. Complete it before starting a new one.",
     "unread": "We could not read your balance",
     "notActive": "Not turned on",
     "activateNetwork": "You have {{units}} USDC, but {{network}} is not turned on in your wallet.",

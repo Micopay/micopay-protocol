@@ -10,7 +10,7 @@ import { cadena, cliente } from './quema';
  */
 interface Detalle { info: { uuid: string; name: string; icon: string; rdns: string }; provider: EIP1193Provider }
 export interface Opcion { uuid: string; nombre: string; icono: string }
-export interface Conectada { nombre: string; cuenta: `0x${string}`; saldos: Partial<Record<ClaveRed, bigint>>; /** Si la billetera solo aprobo algunas. */ redes?: ClaveRed[] }
+export interface Conectada { nombre: string; cuenta: `0x${string}`; saldos: Partial<Record<ClaveRed, bigint>>; /** Si la billetera solo aprobo algunas. */ redes?: ClaveRed[]; /** Enlace que abre su app, si vino del celular. */ app?: string }
 
 const detectadas = new Map<string, Detalle>();
 let opciones: Opcion[] = [];
@@ -67,7 +67,7 @@ export async function conectarCelular(alEnlace: (uri: string) => void): Promise<
   const saldos = await leerSaldos(direccion);
   proveedor = s.provider;
   cerrarSesion = s.cerrar;
-  conectada = { nombre: s.nombre, cuenta: direccion, saldos, redes: s.redes };
+  conectada = { nombre: s.nombre, cuenta: direccion, saldos, redes: s.redes, app: s.app };
   avisar();
 }
 

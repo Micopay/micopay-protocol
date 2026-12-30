@@ -13,7 +13,7 @@ import { tengo6, tengo7 } from './formato';
 export default function EnlacePago({ cuenta, usuario, onConvertir }: { cuenta: string; usuario: string; onConvertir: () => void }) {
   const { t } = useTranslation();
   const [estado, setEstado] = useState<CuentaStellar | null>(null);
-  const [monto, setMonto] = useState('20');
+  const [monto, setMonto] = useState('');
   const [cobro, setCobro] = useState<Cobro | null>(() => ultimoCobro(cuenta));
   const [servidor, setServidor] = useState<CobroServicio | null>(null);
   const [ocupada, setOcupada] = useState(false);
