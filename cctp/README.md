@@ -104,7 +104,7 @@ To cash out, open "Convertir a efectivo", choose "USDC desde otra red" and conne
 ## What is simulated or missing
 
 - **The cash and the agent are simulated.** In the demo the agent is a script and its identity is approved by hand in the local database. Its on-chain transactions are real.
-- **Off by default.** The option only appears with `VITE_ENABLE_EVM_FUNDING=true`, on testnet, and when the app uses Circle's USDC. MicoPay's public testnet still uses another test USDC, so today it runs locally.
+- **Testnet only.** The app lets you switch networks; these options exist only on testnet. Mainnet does not show them, and its escrow and USDC did not change.
 - **The name in a payment link is not verified.** The page shows the account next to it, and stops if the link was changed after it was created.
 - **WalletConnect is not proven with a real payment.** Connecting through it works (tested over the real relay with a test wallet), but no transfer has been signed that way yet, and it has not been tried on a phone.
 - **Before mainnet:** check limits with the server before moving money, run the transfer service as part of the backend, and an audit.

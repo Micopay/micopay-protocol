@@ -6,7 +6,7 @@ Las llaves son de testnet y viven fuera del repo (ver el encabezado de `flujo.ts
 
 ## Requisitos
 
-- Dos agentes de prueba registrados en testnet, con sus llaves en `~/.micopay/testnet-agentes.json`: uno listo para operar (con XLM y la línea de USDC del emisor de pruebas `GADK7SUS…JSHG`) y otro sin esa línea.
+- Dos agentes de prueba registrados en testnet, con sus llaves en `~/.micopay/testnet-agentes.json`: uno listo para operar (con XLM y la línea de USDC de Circle `GBBD47IF…FLA5`; hasta el 2026-12-29 era el emisor de pruebas `GADK7SUS…JSHG`) y otro sin esa línea.
 - Desde `micopay/backend`, con las dependencias instaladas (`npm ci`).
 
 Los ejemplos usan `listo` y `sin_usdc` como nombres de agente y `<agente_listo>` / `<agente_sin_usdc>` como sus ids en MicoPay.
