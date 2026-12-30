@@ -1,9 +1,9 @@
 /** WP6 · en testnet el selector dice qué USDC usa el escrow. */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import profiles from '../../network-profiles.json';
 
-const ISSUER = profiles.TESTNET.usdcIssuer;
+/** El USDC de pruebas anterior, propio de MicoPay. */
+const ISSUER = 'GADK7SUS7NHIGERQBKF7R67A5DNIEFWG4YKNHLTQM5JN4KP2QISMJSHG';
 
 describe('AssetSelector · USDC de pruebas', () => {
   beforeEach(() => {
@@ -12,7 +12,16 @@ describe('AssetSelector · USDC de pruebas', () => {
   });
   afterEach(() => vi.unstubAllEnvs());
 
-  it('shows the escrow USDC issuer when USDC is selected on testnet', async () => {
+  it('says nothing on testnet now that the escrow uses Circle USDC', async () => {
+    const { default: AssetSelector } = await import('../components/AssetSelector');
+    render(
+      <AssetSelector flow="cashout" amountMxn={500} value="stellar:USDC" onChange={() => {}} fetchRate={async () => ({ rate: 18 })} />,
+    );
+    expect(screen.queryByTestId('usdc-testnet-note')).toBeNull();
+  });
+
+  it('shows the issuer when testnet uses a USDC that is not Circle', async () => {
+    vi.stubEnv('VITE_DEV_USDC_ISSUER', ISSUER);
     const { default: AssetSelector } = await import('../components/AssetSelector');
     render(
       <AssetSelector flow="cashout" amountMxn={500} value="stellar:USDC" onChange={() => {}} fetchRate={async () => ({ rate: 18 })} />,

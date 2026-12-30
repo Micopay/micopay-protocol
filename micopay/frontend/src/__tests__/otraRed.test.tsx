@@ -67,7 +67,7 @@ describe('opcion en el retiro', () => {
   });
   it('no aparece si el USDC del perfil no es el de Circle', async () => {
     encender();
-    vi.stubEnv('VITE_DEV_USDC_ISSUER', '');
+    vi.stubEnv('VITE_DEV_USDC_ISSUER', 'GADK7SUS7NHIGERQBKF7R67A5DNIEFWG4YKNHLTQM5JN4KP2QISMJSHG');
     await pintar();
     expect(screen.queryByDisplayValue('externa')).toBeNull();
   });
