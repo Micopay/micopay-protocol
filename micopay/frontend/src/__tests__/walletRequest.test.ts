@@ -26,8 +26,8 @@ import { parseEscrowCatalog } from '../constants/escrowCatalogCore';
 import catalogFile from '../../escrow-contracts.json';
 
 const CATALOGO = parseEscrowCatalog(catalogFile, 'TESTNET');
-const CONTRATO = 'CALS46FVLSLLPASFHAZVRCSQCUFUSKW64547L6OUDLLPEORKNCXDUDH3';
-const SAC_USDC = 'CCVAWF4XCJ5DLXHOFGO4TDEQBR6VJTIE5JYCZTXHCDULZ4XYH4GCVD23';
+const CONTRATO = 'CC3E43HJSIEE2ZLYRVARAK7FNEEV22QWD6ORNPPVDYZCQWJA2RWZFBT7';
+const SAC_USDC = 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA';
 /** Un contrato valido que no esta en el catalogo. */
 const AJENO = StrKey.encodeContract(Buffer.alloc(32, 1));
 const llave = Keypair.random();

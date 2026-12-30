@@ -23,7 +23,7 @@ import { parseEscrowCatalog, type EscrowCatalogEntry } from '../constants/escrow
 
 export const CATALOG: EscrowCatalogEntry[] = parseEscrowCatalog(catalogFile, 'TESTNET');
 const byContract = (id: string) => CATALOG.find((e) => e.contract === id)!;
-export const USDC = byContract('CALS46FVLSLLPASFHAZVRCSQCUFUSKW64547L6OUDLLPEORKNCXDUDH3');
+export const USDC = byContract('CC3E43HJSIEE2ZLYRVARAK7FNEEV22QWD6ORNPPVDYZCQWJA2RWZFBT7');
 export const USDC_OLD = byContract('CDUI253FSVVVXUBI4SU3PEQIDNCYWGABGUOCRBIINRCJ4SJ5XVKWYGAX');
 export const XLM = byContract('CCX5E4ALJ5J5ZUOW7ZKXYDJ23ZREKDWYR6JR62NBOSTHUQ3LIGKG6GU4');
 /** Un contrato valido que no esta en el catalogo. */

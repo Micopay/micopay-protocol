@@ -1,0 +1,74 @@
+import { useSyncExternalStore } from 'react';
+import type { Hash, Hex } from 'viem';
+import { networkScopedKey } from '../../network/profile';
+import type { ClaveRed } from './redes';
+
+/**
+ * Un envio desde otra red, guardado en el dispositivo ANTES de cada firma: si la
+ * app se cierra a la mitad, al volver se sabe que se pidio y no se envia dos
+ * veces. No guarda secretos, solo datos publicos.
+ */
+export type Paso =
+  | 'permiso' // se pidio el permiso
+  | 'firmando' // se pidio la firma del envio; puede que ya haya salido
+  | 'enviado' // hay hash en la red de origen
+  | 'llego'; // el USDC esta en la cuenta de destino
+
+export interface EnvioGuardado {
+  id: Hex;
+  destino: string;
+  red: ClaveRed;
+  cuenta: `0x${string}`;
+  /** Unidades de 6 decimales, como texto porque JSON no tiene bigint. */
+  amount: string;
+  maxFee: string;
+  paso: Paso;
+  desdeBloque: string;
+  tx?: Hash;
+  creado: number;
+}
+
+/** El retiro que espera USDC: lleva el estado de la ruta /confirm para retomarlo. */
+export interface Intencion extends EnvioGuardado {
+  retiro: Record<string, unknown> & { merchantId: string; amountMxn: number };
+}
+/** El pago de un enlace. */
+export interface Pago extends EnvioGuardado { cobro: Hex }
+
+export interface Almacen<T extends EnvioGuardado> {
+  leer(): T | null;
+  /** Lanza si no se pudo guardar: sin registro no se debe pedir la firma. */
+  guardar(i: T): void;
+  borrar(): void;
+  useValor(): T | null;
+}
+
+function almacen<T extends EnvioGuardado>(nombre: string): Almacen<T> {
+  const clave = networkScopedKey(nombre);
+  const oyentes = new Set<() => void>();
+  let crudo: string | null | undefined;
+  let actual: T | null = null;
+  const leer = (): T | null => {
+    let texto: string | null = null;
+    try { texto = localStorage.getItem(clave); } catch { /* sin almacenamiento */ }
+    if (texto !== crudo) {
+      crudo = texto;
+      try { actual = texto ? (JSON.parse(texto) as T) : null; } catch { actual = null; }
+    }
+    return actual;
+  };
+  const avisar = () => oyentes.forEach((f) => f());
+  const suscribir = (f: () => void) => { oyentes.add(f); return () => { oyentes.delete(f); }; };
+  return {
+    leer,
+    guardar(i) { localStorage.setItem(clave, JSON.stringify(i)); avisar(); },
+    borrar() { try { localStorage.removeItem(clave); } catch { /* sin almacenamiento */ } avisar(); },
+    useValor: () => useSyncExternalStore(suscribir, leer),
+  };
+}
+
+export const retiroPendiente = almacen<Intencion>('micopay_traer_usdc');
+export const pagoPendiente = almacen<Pago>('micopay_pago_usdc');
+
+/** Hay dinero en camino o por revisar: no se puede empezar otro envio. */
+export const enCurso = (i: EnvioGuardado | null): boolean => i !== null && i.paso !== 'permiso';

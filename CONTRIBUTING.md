@@ -17,6 +17,7 @@ Contributions normally cover:
 Contract changes in `micopay/contracts/`, deployments, and infrastructure need
 explicit issue scope. ZK, AI-agent, x402, and Bazaar development belongs in
 [MicoPay Bridge](https://github.com/Micopay/micopaybridge), not in this repository.
+The exception is [`cctp/`](./cctp), which brings USDC from other networks into the app.
 
 ## Choose an issue before coding
 

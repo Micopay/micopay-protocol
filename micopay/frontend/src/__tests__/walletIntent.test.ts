@@ -9,7 +9,7 @@ import { assertWalletProposal, type EscrowRequestSummary } from '../services/wal
 
 vi.mock('../services/escrowTxValidation', () => ({ validatePreparedEscrowTx: vi.fn() }));
 
-const CONTRATO = 'CALS46FVLSLLPASFHAZVRCSQCUFUSKW64547L6OUDLLPEORKNCXDUDH3';
+const CONTRATO = 'CC3E43HJSIEE2ZLYRVARAK7FNEEV22QWD6ORNPPVDYZCQWJA2RWZFBT7';
 const secretHash = hash(Buffer.alloc(32, 9));
 const tradeKey = hash(secretHash).toString('hex');
 const summary: EscrowRequestSummary = { action: 'release', contractId: CONTRATO, tradeKey, kind: 'trade_id' };

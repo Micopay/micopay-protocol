@@ -31,7 +31,7 @@ import { dirname, join } from 'node:path';
 const API = process.env.MICOPAY_API ?? 'https://api-testnet.micopay.app';
 const HORIZON = 'https://horizon-testnet.stellar.org';
 /** El USDC del escrow de testnet es de un emisor de pruebas, no el de Circle. */
-const USDC = new Asset('USDC', 'GADK7SUS7NHIGERQBKF7R67A5DNIEFWG4YKNHLTQM5JN4KP2QISMJSHG');
+const USDC = new Asset('USDC', 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5');
 const ESTADO = process.env.FLUJO_ESTADO ?? join(homedir(), '.micopay', 'testnet-flujo.json');
 const AGENTES = process.env.FLUJO_AGENTES ?? join(homedir(), '.micopay', 'testnet-agentes.json');
 const MONTO_MXN = 100;

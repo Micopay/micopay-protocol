@@ -76,6 +76,9 @@ export const VISIBLE_ESCROW_ASSET_OPTIONS: readonly EscrowAssetOption[] = ESCROW
   (o) => o.network === 'stellar',
 );
 
+/** El activo que llega desde otra red: el unico que mueve CCTP. */
+export const OTRA_RED_ASSET_KEY = 'stellar:USDC';
+
 export const DEFAULT_ESCROW_ASSET_KEY = `stellar:${DEPLOYED_ESCROW_ASSET}`;
 
 export function getEscrowAssetOption(key: string): EscrowAssetOption | undefined {

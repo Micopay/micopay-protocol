@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef, createContext, useContext } from "react";
+import { Suspense, lazy, useState, useEffect, useCallback, useMemo, useRef, createContext, useContext } from "react";
 import { useTranslation } from "react-i18next";
 import i18n from "./i18n";
 import { generateAndStoreKeypair, keypairExists, getPublicKey, revealSecretKey } from './lib/keystore';
@@ -37,7 +37,7 @@ import SuccessScreen, { receiptFromServer, type SuccessReceipt } from "./pages/S
 import Explore from "./pages/Explore";
 import ComingSoon from "./pages/ComingSoon";
 import Boveda from "./pages/Boveda";
-import { CETES_AVAILABLE, BLEND_AVAILABLE, DEFI_TRADING_ENABLED, SPEI_RAMP_ENABLED, BANK_WITHDRAW_ENABLED, ASSISTANT_ENABLED } from "./constants/features";
+import { CETES_AVAILABLE, BLEND_AVAILABLE, DEFI_TRADING_ENABLED, SPEI_RAMP_ENABLED, BANK_WITHDRAW_ENABLED, ASSISTANT_ENABLED, EVM_FUNDING_ENABLED } from "./constants/features";
 import BankWithdrawScreen from "./pages/BankWithdrawScreen";
 import History from "./pages/History";
 import TradeDetail from "./pages/TradeDetail";
@@ -70,7 +70,6 @@ import OfflineQueueStatus from "./components/OfflineQueueStatus";
 
 import {
   registerUser,
-  getAuthToken,
   getCurrentUser,
   lockTrade,
   type LockPhase,
@@ -88,16 +87,22 @@ import {
   TradeHistoryItem,
 } from "./services/api";
 import { readJSON, writeJSON, removeKey, isBackupConfirmed, setBackupConfirmed } from "./services/secureStorage";
-import { ApiError, mapApiError, type MappedApiError } from "./utils/apiError";
+import { mapApiError, type MappedApiError } from "./utils/apiError";
+import { recoverSession } from "./services/session";
 import { IS_DEMO_MODE } from "./utils/demoMode";
 import { OPEN_TRADE_STATUSES, pickReusableTrade } from "./utils/reusableTrade";
-import { DEFAULT_ESCROW_ASSET_KEY, getEscrowAssetOption } from "./constants/escrowAssets";
+import { DEFAULT_ESCROW_ASSET_KEY, OTRA_RED_ASSET_KEY, getEscrowAssetOption } from "./constants/escrowAssets";
 import { startPush, PUSH_PERMISSION_GRANTED_EVENT } from "./lib/push";
-import { IS_TESTNET, PROFILE } from "./network/profile";
+import { IS_TESTNET, PROFILE, enPaginaDePago } from "./network/profile";
 import { TestnetStripe } from "./components/NetworkSelector";
 import { backendNetworkMismatch } from "./network/backendNetwork";
 import { switchNetwork } from "./network/switchNetwork";
 import { ensureFundedOnTestnet } from "./network/friendbot";
+
+import type { OrigenFondos } from "./components/AssetSelector";
+/** Lee otras redes y firma en ellas: solo se descarga al traer USDC. */
+const Pagar = lazy(() => import('./pages/Pagar'));
+const TraerUsdcSheet = lazy(() => import('./components/otraRed/TraerUsdcSheet'));
 
 const USERS_STORAGE_KEY = "micopay_user";
 /** WP3: id de la operacion en curso, para retomarla al recargar. */
@@ -108,29 +113,6 @@ const ACTIVE_TRADE_STORAGE_KEY = "micopay_active_trade_id";
  * alli seria inventar un estado que no existe.
  */
 const ONBOARDING_SEEN_KEY = 'micopay_onboarding_seen';
-
-/**
- * Re-authenticate using the device keypair when a stored session is orphaned
- * (e.g. the backend DB was reset). The device key is the identity, so we can
- * re-register (fresh DB) or re-auth (user still exists) without user friction.
- */
-async function recoverSession(username: string): Promise<UserData> {
-  try {
-    return await registerUser(username);
-  } catch (e: unknown) {
-    // registerUser throws an ApiError, not a raw Axios error, so the old
-    // `e.response.status === 409` check never matched and recovery fell
-    // through to a rethrow. Match on the backend code instead.
-    if (e instanceof ApiError && e.code === 'ADDRESS_ALREADY_REGISTERED') {
-      // This device already has an account — refresh the token instead.
-      const token = await getAuthToken();
-      const profile = await getCurrentUser(token);
-      return { ...(profile as any), token } as UserData;
-    }
-    throw e;
-  }
-}
-
 
 type Flow = "cashout" | "deposit" | null;
 
@@ -173,6 +155,11 @@ export interface AppCtx {
   devicePublicKey: string | null;
   setActiveAmount: (n: number) => void;
   setActiveAssetKey: (key: string) => void;
+  /** De donde sale el USDC del retiro: el saldo o una billetera de otra red. */
+  origenFondos: OrigenFondos;
+  setOrigenFondos: (o: OrigenFondos) => void;
+  /** Respaldo de la llave o billetera web lista, antes de mover dinero de otra red. */
+  prepararFirma: () => Promise<boolean>;
   setFlow: (f: Flow) => void;
   setReleaseTxHash: (h: string | null) => void;
   handleOfferSelected: (offerId: string) => Promise<boolean>;
@@ -203,7 +190,7 @@ function useAppCtx(): AppCtx {
 
 function HomeRoute() {
   const navigate = useNavigate();
-  const { sessionUser, setFlow, onboardingSeen } = useAppCtx();
+  const { sessionUser, setFlow, onboardingSeen, setActiveAmount, setActiveAssetKey, setOrigenFondos } = useAppCtx();
 
   // Primera vez: se explica el producto antes de dejar tocar dinero. Solo
   // cuando ya se sabe que no lo ha visto — null significa "aun no se sabe".
@@ -219,6 +206,13 @@ function HomeRoute() {
           merchantToken={sessionUser?.token ?? null}
           onNavigateInbox={() => navigate('/inbox')}
           username={sessionUser?.username ?? null}
+          onVerEnvio={(i) => {
+            setFlow('cashout');
+            setActiveAmount(i.retiro.amountMxn);
+            setActiveAssetKey(OTRA_RED_ASSET_KEY);
+            setOrigenFondos('externa');
+            navigate('/confirm', { state: { ...i.retiro, verEnvio: true } });
+          }}
       />
   );
 }
@@ -269,9 +263,11 @@ function InboxRoute() {
 
 function CashoutRoute() {
   const navigate = useNavigate();
-  const { setActiveAmount, activeAssetKey, setActiveAssetKey } = useAppCtx();
+  const { setActiveAmount, activeAssetKey, setActiveAssetKey, origenFondos, setOrigenFondos } = useAppCtx();
   return (
       <CashoutRequest
+          origen={origenFondos}
+          onOrigenChange={EVM_FUNDING_ENABLED ? setOrigenFondos : undefined}
           onBack={() => navigate('/')}
           assetKey={activeAssetKey}
           onAssetChange={setActiveAssetKey}
@@ -310,7 +306,7 @@ function SendPaymentRoute() {
 
 function ReceivePaymentRoute() {
   const navigate = useNavigate();
-  const { devicePublicKey, sessionUser } = useAppCtx();
+  const { devicePublicKey, sessionUser, setFlow, setActiveAssetKey, setOrigenFondos } = useAppCtx();
   // En la web no hay llave del dispositivo: la cuenta es la de la billetera
   // con la que se registro, igual que en Perfil.
   const [accountAddress, setAccountAddress] = useState<string | null>(null);
@@ -326,6 +322,13 @@ function ReceivePaymentRoute() {
       <ReceivePayment
           address={devicePublicKey ?? accountAddress}
           onBack={() => navigate('/pay')}
+          usuario={sessionUser?.username ?? null}
+          onConvertir={() => {
+            setFlow('cashout');
+            setActiveAssetKey(OTRA_RED_ASSET_KEY);
+            setOrigenFondos('saldo');
+            navigate('/cashout');
+          }}
       />
   );
 }
@@ -433,7 +436,8 @@ function MapRoute() {
 function ConfirmRoute() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { handleOfferSelected, handleDepositOfferSelected, tradeLoading, tradePhase, tradeError, clearTradeError, activeAssetKey, allowNewTrade } =
+  const { handleOfferSelected, handleDepositOfferSelected, tradeLoading, tradePhase, tradeError, clearTradeError, activeAssetKey, allowNewTrade,
+    activeAmount, setActiveAmount, origenFondos, setOrigenFondos, prepararFirma, sessionUser, devicePublicKey } =
     useAppCtx();
   const state = location.state as {
     merchantName: string;
@@ -450,7 +454,17 @@ function ConfirmRoute() {
     maxEffectiveFeePercent?: number;
     flow: 'cashout' | 'deposit';
     nearbyCount: number;
+    /** Viene de la tarjeta de Inicio: abre directo el envio en curso. */
+    verEnvio?: boolean;
   } | null;
+  const [trayendo, setTrayendo] = useState(state?.verEnvio === true);
+
+  // Al recargar aqui, la ruta conserva el monto pero el contexto vuelve a 500:
+  // se bloquea lo que la persona esta viendo.
+  const montoVisible = state?.amountMxn;
+  useEffect(() => {
+    if (montoVisible && montoVisible !== activeAmount) setActiveAmount(montoVisible);
+  }, [montoVisible, activeAmount, setActiveAmount]);
 
   if (!state?.merchantId) {
     return <Navigate to="/map" replace />;
@@ -460,9 +474,12 @@ function ConfirmRoute() {
   // chat, sin resumen. Los dos flujos comprometen dinero, asi que los dos
   // pasan por el mismo paso de revisar antes de aceptar.
   const isDeposit = state.flow === 'deposit';
+  const deOtraRed = EVM_FUNDING_ENABLED && !isDeposit && origenFondos === 'externa' && activeAssetKey === OTRA_RED_ASSET_KEY;
 
   return (
+    <>
     <TradeConfirmationPage
+      confirmLabel={deOtraRed ? i18n.t('otraRed.confirmBtn') : undefined}
       merchantName={state.merchantName}
       merchantId={state.merchantId}
       receiveMxn={state.receiveMxn}
@@ -491,6 +508,11 @@ function ConfirmRoute() {
         navigate(-1);
       }}
       onConfirm={async () => {
+        if (deOtraRed) {
+          clearTradeError();
+          if (await prepararFirma()) setTrayendo(true);
+          return false;
+        }
         const ok = isDeposit
           ? await handleDepositOfferSelected(state.merchantId)
           : await handleOfferSelected(state.merchantId);
@@ -498,6 +520,26 @@ function ConfirmRoute() {
         return ok;
       }}
     />
+    {deOtraRed && trayendo && devicePublicKey && sessionUser?.token ? (
+      <Suspense fallback={null}>
+        <TraerUsdcSheet
+          retiro={{ ...state, verEnvio: undefined, providerFeeMxn: state.providerFeeMxn ?? 0, platformFeeMxn: state.platformFeeMxn ?? 0 }}
+          destino={devicePublicKey}
+          token={sessionUser.token}
+          onClose={() => setTrayendo(false)}
+          onBloquear={async () => {
+            const ok = await handleOfferSelected(state.merchantId);
+            if (ok) { setOrigenFondos('saldo'); navigate('/chat'); }
+            return ok;
+          }}
+          bloqueando={tradeLoading}
+          errorBloqueo={tradeError?.message ?? null}
+          onOtroAgente={() => { clearTradeError(); setOrigenFondos('saldo'); navigate('/map'); }}
+          onCambiarMonto={() => { clearTradeError(); setOrigenFondos('saldo'); navigate('/cashout'); }}
+        />
+      </Suspense>
+    ) : null}
+    </>
   );
 }
 
@@ -973,6 +1015,7 @@ const ROUTE_TO_PAGE: Record<string, string> = {
 };
 
 const HIDE_BOTTOMNAV_ROUTES = new Set([
+  "/pagar",
   "/login",
   "/register",
   "/welcome",
@@ -996,6 +1039,12 @@ const HIDE_BOTTOMNAV_ROUTES = new Set([
 
 // The signing screen is a standalone deep-link UI.
 const HIDE_BOTTOMNAV_PREFIX = ['/sign-request/'];
+
+/** El enlace se abrio con la app ya cargada en mainnet: al recargar, el perfil sale del enlace. */
+function RecargarEnTestnet() {
+  useEffect(() => { if (!IS_TESTNET && enPaginaDePago()) window.location.reload(); }, []);
+  return IS_TESTNET ? <Navigate to="/" replace /> : null;
+}
 
 function BottomNavAdapter() {
   const navigate = useNavigate();
@@ -1253,6 +1302,7 @@ function App() {
   const [releaseTxHash, setReleaseTxHash] = useState<string | null>(null);
   const [activeAmount, setActiveAmount] = useState(500);
   const [activeAssetKey, setActiveAssetKey] = useState(DEFAULT_ESCROW_ASSET_KEY);
+  const [origenFondos, setOrigenFondos] = useState<OrigenFondos>('saldo');
   const [tradeLoading, setTradeLoading] = useState(false);
   const [tradePhase, setTradePhase] = useState<LockPhase | null>(null);
   const [tradeError, setTradeError] = useState<MappedApiError | null>(null);
@@ -1392,7 +1442,7 @@ function App() {
           // Validate the stored session; self-heal if the backend no longer
           // knows this user (e.g. its DB was recreated → orphaned token → 401).
           try {
-            const profile = await getCurrentUser(stored.token);
+            const profile = await getCurrentUser(stored.token, { sinRedirigir: true });
             // Self-heal stale sessions cached with the wrong id (older builds
             // stored the username as `id` instead of the real backend user id).
             const fresh: UserData = { id: profile.id, username: profile.username, token: stored.token };
@@ -1460,6 +1510,7 @@ function App() {
   const resetTradeFlow = () => {
     setFlow(null);
     setActiveAssetKey(DEFAULT_ESCROW_ASSET_KEY);
+    setOrigenFondos('saldo');
     setActiveTrade(null);
     setLockTxHash(null);
     setReleaseTxHash(null);
@@ -1708,6 +1759,9 @@ function App() {
     devicePublicKey,
     setActiveAmount,
     setActiveAssetKey,
+    origenFondos,
+    setOrigenFondos,
+    prepararFirma: () => checkBackupGate(async () => true),
     setFlow,
     setReleaseTxHash,
     handleOfferSelected,
@@ -1785,6 +1839,8 @@ function App() {
                 <Route path="/register" element={IS_EXTERNAL_SIGNER ? <Navigate to="/login" replace /> : <Register onLoginSuccess={handleLoginSuccess} />} />
                 {/* Reto Bóveda (Ship It): pagina publica, sin sesion de MicoPay. */}
                 <Route path="/boveda" element={<Boveda />} />
+                {/* Enlace de pago: quien paga no necesita cuenta de MicoPay. */}
+                <Route path="/pagar" element={EVM_FUNDING_ENABLED ? <Suspense fallback={null}><Pagar /></Suspense> : <RecargarEnTestnet />} />
                 <Route path="/" element={<ProtectedRoute><HomeRoute /></ProtectedRoute>} />
                 <Route path="/history" element={<ProtectedRoute><HistoryRoute /></ProtectedRoute>} />
                 <Route path="/trade/:id" element={<ProtectedRoute><TradeDetailRoute /></ProtectedRoute>} />

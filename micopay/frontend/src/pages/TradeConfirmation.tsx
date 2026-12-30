@@ -35,6 +35,8 @@ export interface TradeConfirmationPageProps {
   nearbyCount: number;
   onBack: () => void;
   onConfirm: () => Promise<boolean>;
+  /** Texto del boton cuando confirmar no bloquea todavia (traer USDC de otra red). */
+  confirmLabel?: string;
   loading?: boolean;
   /** Paso del bloqueo: esperando la firma o la confirmacion de Stellar. */
   loadingPhase?: 'signing' | 'confirming' | null;
@@ -69,6 +71,7 @@ export default function TradeConfirmationPage({
   nearbyCount,
   onBack,
   onConfirm,
+  confirmLabel,
   loading = false,
   loadingPhase = null,
   errorMessage,
@@ -268,7 +271,7 @@ export default function TradeConfirmationPage({
           className="w-full rounded-sm bg-verde py-3.5 text-sm font-semibold text-on-primary hover:opacity-95 disabled:opacity-50 transition-opacity"
         >
           {!loading
-            ? t('confirm.confirmBtn')
+            ? confirmLabel ?? t('confirm.confirmBtn')
             : loadingPhase === 'confirming'
               ? t('confirm.confirmingOnChain')
               : loadingPhase === 'signing'

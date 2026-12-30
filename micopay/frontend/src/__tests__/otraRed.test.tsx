@@ -1,0 +1,295 @@
+/**
+ * USDC desde otra red: lo que no se puede romper sin perder dinero o confundir
+ * a la persona. La opcion solo existe con el USDC de Circle, el monto alcanza
+ * para el escrow, el avance se guarda antes de firmar y nunca se envia dos veces.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { faltante6, montoTraer, totalEscrow7 } from '../lib/cctp/calculo';
+import { a7 } from '../lib/cctp/cuentaStellar';
+
+const CIRCLE = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
+const G = 'GACTPEP3NJDIGEMRRRHPNNIOVM6DVXMI6TVQ3XQW7X2JRC624KN3BC5T';
+const TX = `0x${'ab'.repeat(32)}`;
+
+function encender() {
+  vi.stubEnv('VITE_DEFAULT_NETWORK', 'TESTNET');
+  vi.stubEnv('VITE_DEV_USDC_ISSUER', CIRCLE);
+  vi.stubEnv('VITE_ENABLE_EVM_FUNDING', 'true');
+  vi.stubEnv('VITE_CCTP_SERVICE_URL', 'http://localhost:3010');
+}
+
+beforeEach(async () => {
+  vi.resetModules();
+  localStorage.clear();
+  const { default: i18n } = await import('../i18n');
+  await i18n.changeLanguage('es');
+});
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.doUnmock('../services/api'); vi.doUnmock('../lib/cctp/quema'); vi.doUnmock('../lib/cctp/billeteraEvm'); vi.doUnmock('../lib/cctp/cuentaStellar'); vi.doUnmock('@walletconnect/sign-client'); });
+
+describe('copias del motor', () => {
+  it.each(['redes', 'mensaje', 'quema'])('%s.ts es igual al de cctp/src', (f) => {
+    const leer = (p: string) => readFileSync(join(process.cwd(), p), 'utf8').replace(/\r\n/g, '\n');
+    expect(leer(`src/lib/cctp/${f}.ts`)).toBe(leer(`../../cctp/src/${f}.ts`));
+  });
+});
+
+describe('cuanto se trae', () => {
+  const retiro = { amountMxn: 200, providerFeeMxn: 2, platformFeeMxn: 2, rate: 18.1234567 };
+  it('cubre el total del escrow con 1 % de margen, aun con la comision maxima', () => {
+    const total = totalEscrow7(retiro);
+    for (const bps of [0, 1, 1.3]) {
+      const m = montoTraer(total, 0n, bps)!;
+      expect((m.amount - m.maxFee) * 10n * 100n >= total * 101n).toBe(true);
+    }
+  });
+  it('trae solo lo que falta, y nada si ya alcanza', () => {
+    const total = totalEscrow7(retiro);
+    expect(faltante6(total, a7('5.0000000'))).toBe(faltante6(total, 0n) - 5_000_000n);
+    expect(montoTraer(total, total * 2n, 1)).toBeNull();
+  });
+  it('lee los saldos de Horizon sin coma flotante', () => {
+    expect(a7('922337203685.4775807')).toBe(9223372036854775807n);
+    expect(a7('3')).toBe(30_000_000n);
+  });
+});
+
+describe('opcion en el retiro', () => {
+  const pintar = async (props: Record<string, unknown> = {}) => {
+    const { default: AssetSelector } = await import('../components/AssetSelector');
+    render(<AssetSelector flow="cashout" amountMxn={200} value="stellar:USDC" onChange={() => {}} onOrigenChange={() => {}} fetchRate={async () => ({ rate: 18 })} {...props} />);
+  };
+  it('apagada por defecto', async () => {
+    await pintar();
+    expect(screen.queryByDisplayValue('externa')).toBeNull();
+  });
+  it('no aparece si el USDC del perfil no es el de Circle', async () => {
+    encender();
+    vi.stubEnv('VITE_DEV_USDC_ISSUER', 'GADK7SUS7NHIGERQBKF7R67A5DNIEFWG4YKNHLTQM5JN4KP2QISMJSHG');
+    await pintar();
+    expect(screen.queryByDisplayValue('externa')).toBeNull();
+  });
+  it('no aparece en mainnet ni en un deposito', async () => {
+    encender();
+    await pintar({ flow: 'deposit' });
+    expect(screen.queryByDisplayValue('externa')).toBeNull();
+    vi.resetModules();
+    vi.stubEnv('VITE_DEFAULT_NETWORK', 'PUBLIC');
+    expect((await import('../constants/features')).EVM_FUNDING_ENABLED).toBe(false);
+  });
+  it('dice de que redes viene, no se preselecciona y se elige aparte del activo', async () => {
+    encender();
+    const onChange = vi.fn();
+    const onOrigenChange = vi.fn();
+    await pintar({ onChange, onOrigenChange });
+    expect(screen.getByText('Base, Ethereum, Avalanche, Arbitrum o Polygon')).toBeInTheDocument();
+    const radio = screen.getByDisplayValue('externa') as HTMLInputElement;
+    expect(radio.checked).toBe(false);
+    fireEvent.click(radio);
+    expect(onChange).toHaveBeenCalledWith('stellar:USDC');
+    expect(onOrigenChange).toHaveBeenCalledWith('externa');
+  });
+  it('el "?" explica sin elegir la opcion y se cierra con Escape', async () => {
+    encender();
+    const onOrigenChange = vi.fn();
+    await pintar({ onOrigenChange });
+    fireEvent.click(screen.getByRole('button', { name: 'Qué es USDC desde otra red' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('No regresan a la otra red');
+    expect(onOrigenChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+describe('hoja de traer USDC', () => {
+  const retiro = { merchantId: 'agente', amountMxn: 200, providerFeeMxn: 2, platformFeeMxn: 2 };
+  const cuenta = { existe: true, usdcActivo: true, usdc7: 0n, xlmLibre: 100 };
+
+  async function abrir(o: { quemar?: ReturnType<typeof vi.fn>; cuenta?: object; abiertas?: object[]; buscar?: string | null } = {}) {
+    encender();
+    const quemar = o.quemar ?? vi.fn();
+    const buscarQuema = vi.fn(async () => o.buscar ?? null);
+    vi.doMock('../services/api', () => ({ getEscrowAssetRate: async () => ({ rate: 18 }), getActiveTrades: async () => o.abiertas ?? [] }));
+    vi.doMock('../services/payment', () => ({ ensureTrustline: vi.fn() }));
+    vi.doMock('../lib/cctp/cuentaStellar', async (real) => ({ ...(await real<object>()), leerCuenta: async () => o.cuenta ?? cuenta }));
+    vi.doMock('../lib/cctp/quema', async (real) => ({ ...(await real<object>()), quemar, buscarQuema, comisionBps: async () => 1, cliente: () => ({ getBlockNumber: async () => 7n }) }));
+    const conectada = { nombre: 'MetaMask', cuenta: '0x8E02CEb46daF88b0c2fcc180cf618b74E0bDD6E2', saldos: { base: 20_000_000n } };
+    vi.doMock('../lib/cctp/billeteraEvm', async (real) => ({ ...(await real<object>()), useConectada: () => conectada, useOpciones: () => [], buscarBilleteras: () => {}, firmarEn: async () => ({}), refrescarSaldos: async () => {} }));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ estado: 'quemado' }), { status: 200 })));
+    const { default: Hoja } = await import('../components/otraRed/TraerUsdcSheet');
+    const intencion = await import('../lib/cctp/intencion');
+    const onBloquear = vi.fn(async () => true);
+    const pintar = () => render(<Hoja retiro={retiro} destino={G} token="t" onClose={() => {}} onBloquear={onBloquear} bloqueando={false} errorBloqueo={null} onOtroAgente={() => {}} onCambiarMonto={() => {}} />);
+    return { quemar, buscarQuema, onBloquear, intencion, pintar };
+  }
+  const base = { id: `0x${'11'.repeat(16)}` as `0x${string}`, destino: G, red: 'base' as const, cuenta: '0x8E02CEb46daF88b0c2fcc180cf618b74E0bDD6E2' as const, amount: '11445000', maxFee: '1374', desdeBloque: '7', retiro };
+
+  it('guarda el avance antes de cada firma y no bloquea sola', async () => {
+    const vistos: (string | undefined)[] = [];
+    const quemar = vi.fn(async (_r, _w, _e, avisar) => {
+      const paso = () => JSON.parse(localStorage.getItem('micopay_traer_usdc@testnet')!).paso;
+      avisar('permiso'); vistos.push(paso());
+      avisar('quema'); vistos.push(paso());
+      avisar('quema', TX); vistos.push(paso());
+      return TX;
+    });
+    const { pintar, onBloquear } = await abrir({ quemar });
+    pintar();
+    fireEvent.click(await screen.findByRole('button', { name: 'Aprobar en MetaMask' }));
+    expect(await screen.findByTestId('en-camino')).toBeInTheDocument();
+    expect(vistos).toEqual(['permiso', 'firmando', 'enviado']);
+    expect(onBloquear).not.toHaveBeenCalled();
+  });
+
+  it('si cancela en su billetera, lo dice y permite intentar otra vez', async () => {
+    const quemar = vi.fn(async (_r, _w, _e, avisar) => { avisar('quema'); throw Object.assign(new Error('x'), { cause: { code: 4001 } }); });
+    const { pintar, intencion } = await abrir({ quemar });
+    pintar();
+    fireEvent.click(await screen.findByRole('button', { name: 'Aprobar en MetaMask' }));
+    expect(await screen.findByText('Cancelaste. No se movió tu dinero.')).toBeInTheDocument();
+    expect(intencion.retiroPendiente.leer()).toBeNull();
+    expect(screen.getByRole('button', { name: 'Aprobar en MetaMask' })).toBeEnabled();
+  });
+
+  it('si no se sabe si el envio salio, no ofrece enviar otra vez', async () => {
+    const { pintar, intencion, buscarQuema } = await abrir();
+    intencion.retiroPendiente.guardar({ ...base, paso: 'firmando', creado: Date.now() });
+    pintar();
+    expect(await screen.findByText('Estamos revisando tu envío. No lo envíes otra vez.')).toBeInTheDocument();
+    await waitFor(() => expect(buscarQuema).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: /Aprobar|Empezar/ })).toBeNull();
+  });
+
+  it('recupera el hash perdido buscandolo en la cadena', async () => {
+    const { pintar, intencion } = await abrir({ buscar: TX });
+    intencion.retiroPendiente.guardar({ ...base, paso: 'firmando', creado: Date.now() });
+    pintar();
+    expect(await screen.findByTestId('en-camino')).toBeInTheDocument();
+    expect(intencion.retiroPendiente.leer()).toMatchObject({ paso: 'enviado', tx: TX });
+  });
+
+  it('al llegar, bloquear es una decision de la persona', async () => {
+    const { pintar, intencion, onBloquear } = await abrir({ cuenta: { ...cuenta, usdc7: 114_500_000n } });
+    intencion.retiroPendiente.guardar({ ...base, paso: 'llego', creado: Date.now() });
+    pintar();
+    const boton = await screen.findByRole('button', { name: 'Bloquear y avisar al agente' });
+    expect(onBloquear).not.toHaveBeenCalled();
+    fireEvent.click(boton);
+    await waitFor(() => expect(intencion.retiroPendiente.leer()).toBeNull());
+    expect(onBloquear).toHaveBeenCalledTimes(1);
+  });
+
+  it('no deja mover dinero sin XLM ni con una operacion abierta con ese agente', async () => {
+    const a = await abrir({ cuenta: { ...cuenta, xlmLibre: 0 } });
+    const { unmount } = a.pintar();
+    expect(await screen.findByText(/Necesita un poco de XLM/)).toBeInTheDocument();
+    unmount();
+    vi.resetModules();
+    const b = await abrir({ abiertas: [{ seller_id: 'yo', buyer_id: 'agente' }] });
+    b.pintar();
+    expect(await screen.findByText(/Ya tienes una operación abierta/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Aprobar/ })).toBeNull();
+  });
+});
+
+describe('enlace de pago', () => {
+  const cobro = { id: `0x${'22'.repeat(16)}` as `0x${string}`, destino: G, neto6: '20000000', usuario: 'ana_mx' };
+
+  it('lleva la cuenta y el monto despues del #, y se lee igual', async () => {
+    const { armarEnlace, leerEnlace } = await import('../lib/cctp/enlace');
+    const url = new URL(armarEnlace(cobro));
+    expect(url.search).toBe('');
+    expect(leerEnlace(new URLSearchParams(url.hash.split('?')[1]))).toEqual(cobro);
+  });
+  it('acepta coma o punto y rechaza montos raros', async () => {
+    const { aNeto6 } = await import('../lib/cctp/enlace');
+    expect(aNeto6('20,5')).toBe(20_500_000n);
+    expect(aNeto6('0.50')).toBe(500_000n);
+    for (const malo of ['0', '0.49', '-5', '1e3', '1.234', '', 'abc']) expect(aNeto6(malo)).toBeNull();
+  });
+
+  async function pagar(servidor: object | null) {
+    encender();
+    vi.doMock('../lib/cctp/cuentaStellar', async (real) => ({ ...(await real<object>()), leerCuenta: async () => ({ existe: true, usdcActivo: true, usdc7: 0n, xlmLibre: 5 }) }));
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(servidor ?? {}), { status: servidor ? 200 : 404 })));
+    const { MemoryRouter } = await import('react-router-dom');
+    const { default: Pagar } = await import('../pages/Pagar');
+    const q = new URLSearchParams({ id: cobro.id, a: cobro.destino, m: cobro.neto6, de: cobro.usuario });
+    render(<MemoryRouter initialEntries={[`/pagar?${q}`]}><Pagar /></MemoryRouter>);
+  }
+  it('dice a quien y cuanto, y pide conectar la billetera', async () => {
+    await pagar({ ...cobro, pagos: [] });
+    expect(screen.getByRole('heading', { name: 'Págale a @ana_mx' })).toBeInTheDocument();
+    expect(screen.getByText('20.00 USDC')).toBeInTheDocument();
+    expect(await screen.findByText(/No encontramos una billetera/)).toBeInTheDocument();
+  });
+  it('se detiene si el enlace no coincide con el servicio', async () => {
+    await pagar({ ...cobro, neto6: '5000000', pagos: [] });
+    expect(await screen.findByText(/no es válido o fue modificado/)).toBeInTheDocument();
+  });
+  it('se detiene si el servicio no conoce el enlace', async () => {
+    await pagar(null);
+    expect(await screen.findByText(/no es válido o fue modificado/)).toBeInTheDocument();
+  });
+});
+
+describe('billetera del celular (WalletConnect)', () => {
+  const CUENTA = '0x8E02CEb46daF88b0c2fcc180cf618b74E0bDD6E2';
+  async function conectar(cuentas: string[], request = vi.fn(async () => TX as unknown)) {
+    vi.stubEnv('VITE_WALLETCONNECT_PROJECT_ID', 'prueba');
+    const oyentes: Record<string, (e: { topic: string }) => void> = {};
+    const disconnect = vi.fn(async () => {});
+    vi.doMock('@walletconnect/sign-client', () => ({ SignClient: { init: async () => ({
+      connect: async () => ({ uri: 'wc:prueba', approval: async () => ({ topic: 'T', peer: { metadata: { name: 'MetaMask' } }, namespaces: { eip155: { accounts: cuentas } } }) }),
+      request, disconnect, on: (e: string, f: (x: { topic: string }) => void) => { oyentes[e] = f; },
+    }) } }));
+    const { conectarWc } = await import('../lib/cctp/walletConnectEvm');
+    const alEnlace = vi.fn(); const alCerrarse = vi.fn();
+    return { sesion: conectarWc(alEnlace, alCerrarse), alEnlace, alCerrarse, request, disconnect, oyentes };
+  }
+  const pedir = (s: { provider: { request: unknown } }, method: string, params?: unknown) => (s.provider.request as (a: object) => Promise<unknown>)({ method, params });
+
+  it('firma en la red elegida y solo ofrece las redes aprobadas', async () => {
+    const { sesion, alEnlace, request, oyentes, alCerrarse } = await conectar([`eip155:84532:${CUENTA}`, `eip155:80002:${CUENTA}`]);
+    const s = await sesion;
+    expect(alEnlace).toHaveBeenCalledWith('wc:prueba');
+    expect(s.redes).toEqual(['base', 'polygon']);
+    await pedir(s, 'wallet_switchEthereumChain', [{ chainId: '0x13882' }]);
+    await pedir(s, 'eth_sendTransaction', [{}]);
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ topic: 'T', chainId: 'eip155:80002' }));
+    await expect(pedir(s, 'wallet_switchEthereumChain', [{ chainId: '0xaa36a7' }])).rejects.toMatchObject({ code: 4901 });
+    oyentes.session_delete!({ topic: 'otra' });
+    expect(alCerrarse).not.toHaveBeenCalled();
+    oyentes.session_delete!({ topic: 'T' });
+    expect(alCerrarse).toHaveBeenCalled();
+  });
+  it('solo un no explicito cuenta como cancelado; un corte no', async () => {
+    const request = vi.fn().mockRejectedValueOnce({ code: 5000 }).mockRejectedValueOnce(new Error('Request expired'));
+    const s = await (await conectar([`eip155:84532:${CUENTA}`], request)).sesion;
+    const { rechazo } = await import('../lib/cctp/billeteraEvm');
+    expect(rechazo(await pedir(s, 'eth_sendTransaction', [{}]).catch((e) => e))).toBe(true);
+    expect(rechazo(await pedir(s, 'eth_sendTransaction', [{}]).catch((e) => e))).toBe(false);
+  });
+  it('sin ninguna de las cinco redes, cierra la sesion', async () => {
+    const { sesion, disconnect } = await conectar([`eip155:1:${CUENTA}`]);
+    await expect(sesion).rejects.toThrow('Ninguna');
+    expect(disconnect).toHaveBeenCalled();
+  });
+});
+
+describe('la pagina de pago fija testnet', () => {
+  afterEach(() => { window.location.hash = ''; });
+  it('aunque la app arranque en mainnet, y sin cambiar lo que eligio la persona', async () => {
+    vi.stubEnv('VITE_DEFAULT_NETWORK', 'PUBLIC');
+    localStorage.setItem('micopay_network', 'PUBLIC');
+    window.location.hash = '#/pagar?id=1';
+    const { ACTIVE_NETWORK } = await import('../network/profile');
+    expect(ACTIVE_NETWORK).toBe('TESTNET');
+    expect(localStorage.getItem('micopay_network')).toBe('PUBLIC');
+    window.location.hash = '#/pagarotro';
+    vi.resetModules();
+    expect((await import('../network/profile')).ACTIVE_NETWORK).toBe('PUBLIC');
+  });
+});
