@@ -51,6 +51,8 @@ export async function conectarWc(alEnlace: (uri: string) => void, alCerrarse: ()
   });
   if (uri) alEnlace(uri);
   const sesion = await approval().catch((e: { code?: number; message?: string }) => {
+    // 5100: la billetera no tiene ninguna de nuestras redes (por ejemplo, sin redes de prueba).
+    if (e?.code === 5100) throw new SinRedes('Redes no disponibles');
     throw e?.code === 5000 ? conCodigo(4001, 'Rechazada') : e;
   });
   const { topic, peer } = sesion;

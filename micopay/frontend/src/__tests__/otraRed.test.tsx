@@ -224,6 +224,8 @@ describe('enlace de pago', () => {
     expect(screen.getByRole('heading', { name: 'Págale a @ana_mx' })).toBeInTheDocument();
     expect(screen.getByText('20.00 USDC')).toBeInTheDocument();
     expect(await screen.findByText(/No encontramos una billetera/)).toBeInTheDocument();
+    expect(screen.getByText('MicoPay no puede mover tu dinero.')).toBeInTheDocument();
+    expect(screen.getByText(/No uses dinero real/)).toBeInTheDocument();
   });
   it('se detiene si el enlace no coincide con el servicio', async () => {
     await pagar({ ...cobro, neto6: '5000000', pagos: [] });
@@ -276,6 +278,17 @@ describe('billetera del celular (WalletConnect)', () => {
     const { sesion, disconnect } = await conectar([`eip155:1:${CUENTA}`]);
     await expect(sesion).rejects.toThrow('Ninguna');
     expect(disconnect).toHaveBeenCalled();
+  });
+});
+
+describe('billetera sin redes de prueba', () => {
+  it('lo distingue de una conexion fallida', async () => {
+    vi.stubEnv('VITE_WALLETCONNECT_PROJECT_ID', 'prueba');
+    vi.doMock('@walletconnect/sign-client', () => ({ SignClient: { init: async () => ({
+      connect: async () => ({ uri: 'wc:x', approval: async () => { throw { code: 5100 }; } }), on: () => {},
+    }) } }));
+    const { conectarWc, SinRedes } = await import('../lib/cctp/walletConnectEvm');
+    await expect(conectarWc(() => {}, () => {})).rejects.toBeInstanceOf(SinRedes);
   });
 });
 
