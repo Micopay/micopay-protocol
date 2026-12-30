@@ -11,6 +11,12 @@ Built for Stellar Hacks: Full Orbit. **Testnet only.**
 
 **Who it is for:** people in Mexico who are paid in USDC on an EVM network and need pesos in hand, without an exchange or a bank account.
 
+## Try it
+
+- **Web:** [app.micopay.com.mx](https://app.micopay.com.mx). Choose Testnet in the network selector. A payment link opens on testnet by itself.
+- **Transfer service:** [api-testnet.micopay.app/cctp/health](https://api-testnet.micopay.app/cctp/health)
+- **To pay you need** a wallet with test networks and test USDC from [faucet.circle.com](https://faucet.circle.com). Wallets that only offer main networks are refused: Uniswap Wallet on Android answered that MicoPay asked for unsupported networks.
+
 ## Check it without keys or funds
 
 ```bash
@@ -63,6 +69,13 @@ Your wallet (MetaMask)          Circle                 Stellar
 | Release to the agent | [`31d1cf29…bee71`](https://stellar.expert/explorer/testnet/tx/31d1cf2930fc9be881bed32f5d598c4826f88adff865e1c0cc9d434ffd5bee71) |
 
 Circle confirmed the burn in 6 seconds. `npm run verify` checks all four against the public networks, without keys. Ethereum, Avalanche, Arbitrum and Polygon are configured but have no test transfer yet.
+
+**With the published service**, on December 29 and 30, 2026, using a test wallet in a desktop browser:
+
+| Flow | Source | Stellar |
+|---|---|---|
+| Payment link on the published web, 1.000027 USDC, about 20 s | [`0x2858e1c6…b5135`](https://sepolia.basescan.org/tx/0x2858e1c6ce9ec353d38ce4de72b836083a712baf2544e38c280fff04a66b5135) | [`abe992bc…802e2`](https://stellar.expert/explorer/testnet/tx/abe992bc186ed0ce309d7831ff8a4a25ae7811d357e7831671cd9029de7802e2) |
+| Cash out with the APK's web code, 5.1258154 USDC locked, arrived in about 21 s | [`0xc0c6dfc9…7ad39`](https://sepolia.basescan.org/tx/0xc0c6dfc9e7f3cf3844a45b998170fba9f87d79317c727b5bd797645cbdf7ad39) | [lock `aa9ae977…f447`](https://stellar.expert/explorer/testnet/tx/aa9ae977885ef6827090a2a882eceb4779b39e408a81d8303af453b23d77f447), [release `ae4012b6…c234`](https://stellar.expert/explorer/testnet/tx/ae4012b6ee80a9d1dc7dd43328b4c4a46357fdc331f4f6ce49e7976d7a37c234) |
 <!-- /evidencia -->
 
 Escrow: [`CC3E43HJ…FBT7`](https://stellar.expert/explorer/testnet/contract/CC3E43HJSIEE2ZLYRVARAK7FNEEV22QWD6ORNPPVDYZCQWJA2RWZFBT7), the same WASM MicoPay runs on mainnet, initialized with Circle's testnet USDC.
@@ -97,7 +110,7 @@ To cash out, open "Convertir a efectivo", choose "USDC desde otra red" and conne
 
 ## What was built for this hackathon and what already existed
 
-**New, December 14 to 29:** everything in `cctp/`, the "USDC from another network" option, the payment link and their screens in the app, and an escrow instance on testnet for Circle's USDC.
+**New, December 14 to 30:** everything in `cctp/`, the "USDC from another network" option, the payment link and their screens in the app, and an escrow instance on testnet for Circle's USDC.
 
 **Already existed:** the escrow contract, the MicoPay app and its agent network, the QR and the cash-out flow.
 
@@ -105,8 +118,8 @@ To cash out, open "Convertir a efectivo", choose "USDC desde otra red" and conne
 
 - **The cash and the agent are simulated.** In the demo the agent is a script and its identity is approved by hand in the local database. Its on-chain transactions are real.
 - **Testnet only.** The app lets you switch networks; these options exist only on testnet. Mainnet does not show them, and its escrow and USDC did not change.
-- **The name in a payment link is not verified.** The page shows the account next to it, and stops if the link was changed after it was created.
+- **The name in a payment link is not verified.** Creating one does not require signing in yet, so someone could use another person's name with their own account. The page shows the account next to the name, and stops if the link was changed after it was created. This has to be closed before mainnet.
 - **WalletConnect is not proven with a real payment.** Connecting through it works (tested over the real relay with a test wallet), but no transfer has been signed that way yet, and it has not been tried on a phone.
-- **Before mainnet:** check limits with the server before moving money, run the transfer service as part of the backend, and an audit.
+- **Before mainnet:** check limits with the server before moving money, require a session to create payment links, and an audit.
 
 Starting point: the EVM to Stellar example in Circle's [CCTP documentation](https://developers.circle.com/cctp).

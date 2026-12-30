@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import i18n from '../i18n';
 import { describeEscrowForViewer, formatStroops, shouldKeepPollingTrade } from '../utils/escrowAmounts';
 import TradeEscrowSummary from '../components/TradeEscrowSummary';
-import SuccessScreen, { receiptFromServer } from '../pages/SuccessScreen';
+import SuccessScreen, { receiptFromServer, successType } from '../pages/SuccessScreen';
 import TradeConfirmationPage from '../pages/TradeConfirmation';
 
 beforeAll(async () => {
@@ -170,6 +170,13 @@ describe('SuccessScreen', () => {
     expect(screen.getByText('-$12.00')).toBeInTheDocument();
     expect(screen.getByTestId('trade-escrow-summary').textContent).toContain('153.2267 XLM');
     expect(screen.getAllByText('agente_real').length).toBeGreaterThan(0);
+  });
+
+  it('a cash-out resumed after closing the app is not announced as a deposit', () => {
+    const r = receiptFromServer({ ...serverTrade, flow: 'cashout' }, null, null);
+    expect(successType(r, null)).toBe('cashout');
+    expect(successType({ flow: 'deposit' }, 'cashout')).toBe('deposit');
+    expect(successType({}, 'cashout')).toBe('cashout');
   });
 
   it('hides fee and payout when the server did not send them, and invents no agent', () => {

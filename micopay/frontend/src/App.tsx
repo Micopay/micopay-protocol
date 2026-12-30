@@ -33,7 +33,7 @@ import ChatRoom from "./pages/ChatRoom";
 import DepositChat from "./pages/DepositChat";
 import QRReveal from "./pages/QRReveal";
 import DepositQR from "./pages/DepositQR";
-import SuccessScreen, { receiptFromServer, type SuccessReceipt } from "./pages/SuccessScreen";
+import SuccessScreen, { receiptFromServer, successType, type SuccessReceipt } from "./pages/SuccessScreen";
 import Explore from "./pages/Explore";
 import ComingSoon from "./pages/ComingSoon";
 import Boveda from "./pages/Boveda";
@@ -696,7 +696,7 @@ function SuccessRoute() {
 
   return (
       <SuccessScreen
-          type={flow === 'cashout' ? 'cashout' : 'deposit'}
+          type={successType({ flow: receipt?.flow ?? activeTrade.flow }, flow)}
           // Si el detalle no llego, el respaldo es la operacion que devolvio
           // POST /trades, sin comisiones ni fechas inventadas: lo que no se sabe
           // se oculta en la pantalla.

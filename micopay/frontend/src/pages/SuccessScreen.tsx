@@ -18,7 +18,7 @@ const displayLocale = () => (i18n.language === 'en' ? 'en-US' : 'es-MX');
 export interface SuccessReceipt
   extends Pick<
     TradeData,
-    'id' | 'status' | 'amount_mxn' | 'seller_id' | 'buyer_id' | 'asset_code' | 'amount_stroops' | 'platform_fee_stroops' | 'total_locked_stroops'
+    'id' | 'status' | 'amount_mxn' | 'seller_id' | 'buyer_id' | 'asset_code' | 'amount_stroops' | 'platform_fee_stroops' | 'total_locked_stroops' | 'flow'
   > {
     lock_tx_hash: string | null;
     release_tx_hash: string | null;
@@ -46,6 +46,7 @@ export function receiptFromServer(
 ): SuccessReceipt {
     return {
         id: trade.id,
+        flow: trade.flow,
         status: trade.status,
         amount_mxn: trade.amount_mxn,
         seller_id: trade.seller_id,
@@ -64,6 +65,13 @@ export function receiptFromServer(
         client_pays_mxn: numOrNull(trade.client_pays_mxn),
     };
 }
+
+/**
+ * Retiro o deposito: manda lo que dice la operacion. El flujo en memoria se
+ * pierde al cerrar la app, y un retiro retomado se anunciaba como deposito.
+ */
+export const successType = (trade: Pick<TradeData, 'flow'>, enMemoria: string | null): 'cashout' | 'deposit' =>
+    (trade.flow ?? enMemoria) === 'cashout' ? 'cashout' : 'deposit';
 
 interface SuccessScreenProps {
     type: 'cashout' | 'deposit';

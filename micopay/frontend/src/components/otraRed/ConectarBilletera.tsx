@@ -6,6 +6,7 @@ import { REDES } from '../../lib/cctp/redes';
 import { buscarBilleteras, conectar, conectarCelular, desconectar, rechazo, redConMas, useConectada, useOpciones } from '../../lib/cctp/billeteraEvm';
 import { HAY_WALLETCONNECT, SinRedes, esCelular } from '../../lib/cctp/walletConnectEvm';
 import { corta, tengo6 } from './formato';
+import { Nota } from './piezas-base';
 
 /** Conectar la billetera de origen. Conectada, dice cual es y cuanto tiene. */
 export default function ConectarBilletera({ mostrarSaldo = true }: { mostrarSaldo?: boolean }) {
@@ -75,6 +76,15 @@ export default function ConectarBilletera({ mostrarSaldo = true }: { mostrarSald
   return (
     <div className="space-y-2 text-[13px]">
       <p className="text-gris">{t(opciones.length || HAY_WALLETCONNECT ? 'otraRed.connectHint' : 'otraRed.noWallet')}</p>
+      <div className="rounded-sm border-2 border-tinta bg-verde-suave p-3">
+        <p className="font-bold">{t('otraRed.trustTitle')}</p>
+        <ul className="mt-1 list-disc space-y-1 pl-5">
+          <li>{t('otraRed.trust1')}</li>
+          <li>{t('otraRed.trust2')}</li>
+          <li>{t('otraRed.trust3')}</li>
+        </ul>
+      </div>
+      <Nota><strong className="block">{t('otraRed.testTitle')}</strong>{t('otraRed.testText')}</Nota>
       {opciones.map((o) => (
         <Button key={o.uuid} type="button" variant="ghost" block disabled={ocupada} onClick={() => void elegir(o.uuid)}>
           {/^data:image\//.test(o.icono) ? <img src={o.icono} alt="" className="h-6 w-6" /> : null}
