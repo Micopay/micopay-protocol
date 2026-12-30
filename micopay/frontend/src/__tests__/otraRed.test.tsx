@@ -293,3 +293,13 @@ describe('la pagina de pago fija testnet', () => {
     expect((await import('../network/profile')).ACTIVE_NETWORK).toBe('PUBLIC');
   });
 });
+
+describe('un envio que ya llego', () => {
+  it('no deja etapas pendientes ni dice que tarda, aunque el servicio vaya atras', async () => {
+    const { EnCamino } = await import('../components/otraRed/piezas');
+    const i = { id: '0x1', red: 'base', destino: 'G', amount: '1000000', maxFee: '0', paso: 'llego', desdeBloque: '0', tx: '0x2', creado: Date.now() - 86_400_000 };
+    render(<EnCamino i={i as never} envio={{ estado: 'quemado' }} texto="Listo" llegada="En tu cuenta" salir="" onReiniciar={() => {}} />);
+    expect(screen.getByTestId('en-camino').textContent).not.toContain('hourglass_top');
+    expect(screen.getByRole('status')).toHaveTextContent('Listo');
+  });
+});
