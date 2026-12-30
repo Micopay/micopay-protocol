@@ -110,15 +110,17 @@ export function EnCamino({ i, envio, texto, llegada, salir, onReiniciar, accion 
       </div>
     );
   }
+  // La app puede saber de la llegada antes que el servicio, y ya no preguntarle mas.
+  const llego = estado === 'llego' || i.paso === 'llego';
   const etapas = [
     { texto: t('otraRed.stageSent', { network: r.nombre }), lista: true },
-    { texto: t('otraRed.stageConfirmed'), lista: ['atestado', 'accion', 'espera', 'llego'].includes(estado) },
-    { texto: llegada, lista: estado === 'llego' || i.paso === 'llego' },
+    { texto: t('otraRed.stageConfirmed'), lista: llego || ['atestado', 'accion', 'espera'].includes(estado) },
+    { texto: llegada, lista: llego },
   ];
   return (
     <div className="space-y-4" data-testid="en-camino">
       <p className="num font-headline text-3xl font-bold">{tengo6(BigInt(i.amount))} USDC</p>
-      <p role="status">{ahora - i.creado > DEMORA_MS ? t('otraRed.delayed') : texto}</p>
+      <p role="status">{!llego && ahora - i.creado > DEMORA_MS ? t('otraRed.delayed') : texto}</p>
       <ol className="divide-y-2 divide-tinta rounded-sm border-2 border-tinta bg-papel">
         {etapas.map((e) => (
           <li key={e.texto} className={`flex min-h-12 items-center gap-3 px-3 ${e.lista ? 'font-bold' : 'text-gris'}`}>
