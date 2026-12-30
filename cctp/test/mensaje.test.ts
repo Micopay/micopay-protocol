@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { hexToBytes, bytesToHex, type Hex } from 'viem';
+import { hexToBytes, bytesToHex, type Hex, type Log } from 'viem';
 import { armarHook, validarMensaje } from '../src/mensaje.js';
-import { calcularQuema } from '../src/quema.js';
+import { calcularQuema, quemaEnRecibo } from '../src/quema.js';
 
 // Mensajes reales de testnet, uno por red (la transaccion de Stellar va al lado).
 const V = JSON.parse(readFileSync(new URL('./vectores.json', import.meta.url), 'utf8')) as Record<string, { mensaje: Hex }>;
@@ -50,4 +50,13 @@ test('siempre llega al menos lo pedido, aun con la comision maxima', () => {
     if (bps === 0) assert.deepEqual([amount, maxFee], [neto, 0n]);
   }
   assert.throws(() => calcularQuema(0n, 1));
+});
+
+test('reconoce la quema de una cuenta inteligente, y solo la de ese envio y ese contrato', () => {
+  // Pago real desde MetaMask en un telefono: la transaccion no va dirigida al contrato de Circle.
+  const c = JSON.parse(readFileSync(new URL('./cuenta-inteligente.json', import.meta.url), 'utf8')) as { destino: string; id: Hex; logs: Log[] };
+  assert.equal(quemaEnRecibo(c.logs, c.destino, c.id)?.amount, 1000157n);
+  assert.equal(quemaEnRecibo(c.logs, c.destino, ID), null);
+  assert.equal(quemaEnRecibo(c.logs, G, c.id), null);
+  assert.equal(quemaEnRecibo(c.logs.map((l) => ({ ...l, address: '0x036CbD53842c5426634e7929541eC2318f3dCF7e' as const })), c.destino, c.id), null);
 });
