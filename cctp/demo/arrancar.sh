@@ -8,7 +8,6 @@ cd "$(dirname "$0")/.."
 RAIZ="$(cd .. && pwd)"
 ESCROW=CC3E43HJSIEE2ZLYRVARAK7FNEEV22QWD6ORNPPVDYZCQWJA2RWZFBT7
 EMISOR=GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5
-SAC=CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA
 mkdir -p data
 
 if ! docker start micopay-cctp-pg >/dev/null 2>&1; then
@@ -36,7 +35,6 @@ npx tsx src/servicio.ts > data/servicio.log 2>&1 &
 echo "App en http://localhost:5181"
 (cd "$RAIZ/micopay/frontend" && env $(grep -h '^VITE_WALLETCONNECT_PROJECT_ID=' .env.testnet) VITE_DEFAULT_NETWORK=TESTNET VITE_API_URL=http://localhost:3002 \
   VITE_DEV_USDC_ISSUER="$EMISOR" VITE_ENABLE_EVM_FUNDING=true VITE_CCTP_SERVICE_URL=http://localhost:3010 \
-  VITE_ESCROW_CATALOG_EXTRA="[{\"contract\":\"$ESCROW\",\"asset\":\"USDC\",\"issuer\":\"$EMISOR\",\"sac\":\"$SAC\",\"create\":true}]" \
   npx vite --mode development) > data/web.log 2>&1 &
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 echo "Registros en cctp/data/*.log. Ctrl+C para apagar."
