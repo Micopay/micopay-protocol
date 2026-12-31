@@ -1,5 +1,96 @@
 # 🍄 MicoPay
 
+## New for Stellar Hacks: Full Orbit
+
+**Get paid from any of five networks, receive USDC on Stellar, and turn it into cash in Mexico.**
+
+MicoPay already turned digital money on Stellar into pesos through nearby agents.
+But if your dollars were on Base or Ethereum, you were left out. Now someone can
+pay you with USDC from **Base, Arbitrum, Polygon, Avalanche or Ethereum**, and it
+arrives as USDC in **your own Stellar account** through Circle's CCTP V2.
+
+**Who it is for:** people in Mexico who are paid in USDC on another network and
+need pesos in hand, without an exchange or a bank account.
+
+### What we built
+
+- **Payment link.** Create a link and share it. The person paying opens it,
+  connects their own wallet, and pays from the network they prefer. They need no
+  MicoPay account and no Stellar wallet.
+- **Cash out with USDC from another network.** Bring your USDC and, once it
+  arrives, lock it in the Soroban escrow to collect cash from an agent.
+- **A clearer mobile payment.** "Pagar con MetaMask" opens the payment inside
+  MetaMask, the app picks a network that can cover it, and "Falta pagar"
+  (payment still pending) appears between authorizing and paying.
+- **Delivery that does not depend on an open page.** The app tells our service
+  before each signature, so it can find the transfer on-chain and deliver it even
+  if the page closes.
+
+**MicoPay never holds the money.** The destination account travels inside the
+message Circle signs. Our service pays the Stellar fee and cannot redirect funds.
+
+### Real money, on mainnet
+
+Two payments of 1 USDC from Base to Stellar, made on December 31, 2026 through
+the published web app. The payer used MetaMask on a phone.
+
+| Sent from Base | Arrived on Stellar | Time between both |
+|---|---|---|
+| [`0x598170a8…5856`](https://basescan.org/tx/0x598170a849a20773bd3ae4f70d2133aaceb93f5c569845636943601104385856) | [`b973fe66…73c6`](https://stellar.expert/explorer/public/tx/b973fe6611d1d1c8729e5390f62fdc3f4d1dacc7811144fa8c341d115b3473c6) | 18 seconds |
+| [`0x0fb15cb3…cab4`](https://basescan.org/tx/0x0fb15cb328b60ed0b6204992c8c92a9f45a7de3a019ac1d71818da27724dcab4) | [`1713f2d7…b676`](https://stellar.expert/explorer/public/tx/1713f2d7c18168059c80c5de4a5b7f9c59d9490304fbc5d2d5ce570723e1b676) | 10 seconds |
+
+### What works today
+
+| | Testnet | Mainnet |
+|---|---|---|
+| Payment link from Base | Tested | **Tested with real USDC** |
+| Arbitrum, Polygon, Avalanche, Ethereum | Configured, no transfer yet | Configured, no transfer yet |
+| USDC from Base, locked in the escrow and released to the agent | Tested, with a simulated agent and cash | Not tested yet |
+| Who can receive | Any account | Only our own accounts for now, up to 100 USDC per transfer |
+
+### Try it or check it
+
+- **Web:** open [app.micopay.com.mx](https://app.micopay.com.mx) and choose
+  **Testnet**. To pay you need a wallet with Base Sepolia, a little test ETH, and
+  test USDC from [faucet.circle.com](https://faucet.circle.com).
+- **Check our testnet evidence, without keys or funds** (Node.js 22):
+
+  ```bash
+  git clone https://github.com/Micopay/micopay-protocol.git
+  cd micopay-protocol/cctp
+  npm ci
+  npm run verify   # checks the saved testnet transfer against public nodes
+  npm test
+  ```
+
+- **Run the whole app on your machine, how it works, and the code map:**
+  [`cctp/README.md`](./cctp/README.md)
+
+### What is incomplete or simulated
+
+- In the testnet cash-out, **the agent is a script and the cash handover is
+  simulated**. The on-chain transactions are real.
+- Only **MetaMask** has completed payments from a phone. Other wallets can
+  connect through WalletConnect, but we have not tested them.
+- A payment takes **two confirmations** in the wallet: authorize, then pay.
+- A link is reserved for 30 minutes while someone pays. A wallet request signed
+  after that could still go through as a second payment.
+- Before opening mainnet to everyone we still need daily limits per account,
+  links that expire, automatic alerts, and an external audit.
+
+### New work and what already existed
+
+- **New, since December 14, 2026:** everything in [`cctp/`](./cctp), the payment
+  link, the "USDC from another network" option and their screens.
+- **Already existed:** the escrow contract, the MicoPay app, its agent network,
+  and the QR cash-out flow.
+
+> The rest of this README describes MicoPay as a whole and was written earlier.
+> Where it calls the USDC integration "testnet" or "off by default", this section
+> is the current one.
+
+---
+
 **Cash in and cash out of Stellar in Mexico, with a Soroban escrow between the
 client and a nearby cash agent.**
 

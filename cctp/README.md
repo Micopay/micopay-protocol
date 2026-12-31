@@ -1,5 +1,15 @@
 # USDC from another network to cash
 
+> **Update, December 31, 2026: it now works on mainnet from Base.** Two real
+> payments of 1 USDC reached Stellar in 18 and 10 seconds:
+> [`b973fe66…73c6`](https://stellar.expert/explorer/public/tx/b973fe6611d1d1c8729e5390f62fdc3f4d1dacc7811144fa8c341d115b3473c6) and
+> [`1713f2d7…b676`](https://stellar.expert/explorer/public/tx/1713f2d7c18168059c80c5de4a5b7f9c59d9490304fbc5d2d5ce570723e1b676).
+> Both were paid with MetaMask from a phone. The app now also reserves the link
+> with the service before each signature. Only our own accounts can receive on
+> mainnet for now, and the other four networks have no transfer yet. Where the
+> text below differs, this note is the current one.
+> [Summary and evidence](../README.md#new-for-stellar-hacks-full-orbit).
+
 MicoPay turns digital dollars into cash through nearby agents, with the money locked in a Soroban escrow until the handoff. Until now it only worked if your USDC was already on Stellar.
 
 This adds a way in: **USDC on Base, Ethereum, Avalanche, Arbitrum or Polygon arrives in your own Stellar account through Circle's CCTP V2, and that same USDC is locked in the escrow to get cash.** There are two ways in, and they are separate:
