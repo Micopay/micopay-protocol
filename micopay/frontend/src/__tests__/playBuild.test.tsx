@@ -50,7 +50,9 @@ describe('.env.play', () => {
       VITE_ENABLE_BANK_WITHDRAW: _g,
       ...play
     } = vars('.env.play');
-    expect(play).toEqual(vars('.env.mainnet'));
+    // USDC desde otra red en mainnet todavia no va en la version de Play.
+    const { VITE_ENABLE_EVM_FUNDING_PUBLIC: _h, ...mainnet } = vars('.env.mainnet');
+    expect(play).toEqual(mainnet);
     expect(play.VITE_DEFAULT_NETWORK).toBe('PUBLIC');
   });
 

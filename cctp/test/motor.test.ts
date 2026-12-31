@@ -27,7 +27,7 @@ async function armar(o: { cfg?: Partial<Config>; cadenas?: Partial<Cadenas>; env
     async atestacion() { return { mensaje: '0x', atestacion: '0x', datos: { neto7: 10_000_000n } } as unknown as Atestado; },
     vencido: async () => false, renovar: async () => {}, puedeRecibir: async () => true,
     async entregar() { entregas.push('x'); return { hash: 'stellar' }; },
-    revisarRed: async () => {}, saldoXlm: async () => 5, ...o.cadenas,
+    buscar: async () => null, revisarRed: async () => {}, saldoXlm: async () => 5, ...o.cadenas,
   };
   const m = await crearMotor({
     cargar: async <T,>(tipo: string) => new Map(structuredClone([...datos[tipo]!])) as Map<string, T>,
@@ -239,4 +239,97 @@ test('una cuenta sin USDC activado espera, y se completa al activarlo', async ()
   assert.equal(s.estado(1).estado, 'accion');
   puede = true; s.pasar(MIN); await s.m.vuelta();
   assert.equal(s.estado(1).estado, 'llego');
+});
+
+const ANA = '0x8E02CEb46daF88b0c2fcc180cf618b74E0bDD6E2';
+const BETO = '0x617BAcF3Ef38B1591220BFfdb031d09855A3E476';
+async function conEnlace(o: Parameters<typeof armar>[0] = {}) {
+  const s = await armar(o);
+  const cobro = ((await s.m.crearCobro({ destino: G, neto6: '1000000', usuario: 'ana' })) as Fila).datos.id as string;
+  const anunciar = async (n: number, extra: object = {}, ip = 'x') =>
+    (await s.m.anunciar({ id: pago(cobro, n), red: 'base', destino: G, cuenta: ANA, amount: '1000157', maxFee: '157', desdeBloque: '100', paso: 'permiso', ...extra }, ip)) as Fila;
+  return { ...s, cobro, anunciar, ver: () => (s.m.verCobro(cobro) as Fila).datos };
+}
+
+test('un enlace apartado no lo paga otra billetera, y la misma sigue con el mismo envio', async () => {
+  const s = await conEnlace();
+  assert.equal((await s.anunciar(1)).codigo, 201);
+  assert.equal(s.ver().enProceso, true);
+  // Otra billetera, u otra red de la misma.
+  assert.deepEqual([(await s.anunciar(2, { cuenta: BETO })).datos.error, (await s.anunciar(3, { red: 'polygon' })).datos.error], ['en-proceso', 'en-proceso']);
+  assert.deepEqual((await s.anunciar(4)).datos.adoptar, { id: pago(s.cobro, 1), amount: '1000157', maxFee: '157', desdeBloque: '100', paso: 'permiso' });
+  await s.anunciar(1, { paso: 'quema' });
+  assert.equal((await s.anunciar(4)).datos.adoptar.paso, 'quema');
+  // Vencido, otra persona ya puede; la misma billetera sigue atada a su envio.
+  s.pasar(31 * MIN);
+  assert.equal((await s.anunciar(4)).datos.adoptar.id, pago(s.cobro, 1));
+  assert.equal(s.ver().enProceso, false);
+  assert.equal((await s.anunciar(2, { cuenta: BETO })).codigo, 201);
+  assert.equal((await s.anunciar(1, { paso: 'quema' })).datos.error, 'en-proceso');
+});
+
+test('dos anuncios a la vez: solo uno aparta el enlace', async () => {
+  const s = await conEnlace();
+  const x = await Promise.all([s.anunciar(1), s.anunciar(2, { cuenta: BETO })]);
+  assert.deepEqual(x.map((y) => y.codigo), [201, 409]);
+});
+
+test('decir que no libera el enlace; con la quema pedida no', async () => {
+  const s = await conEnlace();
+  await s.anunciar(1);
+  assert.equal((await s.m.cancelarAnuncio(pago(s.cobro, 1))).codigo, 200);
+  assert.equal((await s.anunciar(2, { cuenta: BETO, paso: 'quema' })).codigo, 201);
+  assert.equal((await s.m.cancelarAnuncio(pago(s.cobro, 2))).codigo, 409);
+  assert.equal(s.ver().enProceso, true);
+});
+
+test('se cierra la pagina tras firmar: el servicio encuentra la quema, la entrega y no deja pagar otra vez', async () => {
+  const buscadas: unknown[] = [];
+  let quemada = false;
+  const s = await conEnlace({ cadenas: { async buscar(...a) { buscadas.push(a); return quemada ? tx(7) : null; } } });
+  await s.anunciar(1);
+  s.pasar(MIN); await s.m.vuelta();
+  assert.equal(buscadas.length, 0); // solo con permiso no hay nada que buscar
+  await s.anunciar(1, { paso: 'quema' });
+  s.pasar(MIN); await s.m.vuelta();
+  quemada = true; s.recibos.set(tx(7), BUENO);
+  s.pasar(MIN); await s.m.vuelta(); await s.m.vuelta();
+  assert.deepEqual(buscadas[0], ['base', ANA.toLowerCase(), G, pago(s.cobro, 1), 100n]);
+  assert.equal(s.entregas.length, 1);
+  assert.deepEqual([s.ver().pagado, s.ver().enProceso], [true, false]);
+  assert.equal((await s.anunciar(2, { cuenta: BETO })).datos.error, 'pagado');
+  const n = buscadas.length; s.pasar(MIN); await s.m.vuelta();
+  assert.equal(buscadas.length, n);
+});
+
+test('cancelar despues de haber pedido la quema libera el enlace, pero se sigue buscando', async () => {
+  const s = await conEnlace({ cadenas: { buscar: async () => tx(7) } });
+  s.recibos.set(tx(7), BUENO);
+  await s.anunciar(1, { paso: 'quema' }); await s.anunciar(1, { paso: 'permiso' });
+  assert.equal((await s.m.cancelarAnuncio(pago(s.cobro, 1))).codigo, 200);
+  s.pasar(MIN); await s.m.vuelta(); await s.m.vuelta();
+  assert.equal(s.entregas.length, 1);
+});
+
+test('los anuncios sobreviven un reinicio, y si no se guardan no cuentan', async () => {
+  const s = await conEnlace();
+  await s.anunciar(1, { paso: 'quema' });
+  const otro = await armar({ envios: [...s.datos.envios!.values()] as Envio[], cadenas: { buscar: async () => tx(7) } });
+  otro.recibos.set(tx(7), BUENO);
+  await otro.m.vuelta(); await otro.m.vuelta();
+  assert.equal(otro.entregas.length, 1);
+  const sin = await armar();
+  (sin.datos.envios as { set: unknown }).set = () => { throw new Error('base caida'); };
+  const a = { id: id(1), red: 'base', destino: G, cuenta: ANA, amount: '1000157', maxFee: '157', desdeBloque: '1', paso: 'permiso' };
+  await assert.rejects(sin.m.anunciar(a, 'x'), /base caida/);
+});
+
+test('un anuncio mal hecho, a otro destino o de mas no entra', async () => {
+  const s = await conEnlace({ cfg: { destinos: new Set([G]) } });
+  for (const malo of [{ cuenta: '0x1' }, { amount: '1' }, { desdeBloque: '-1' }, { paso: 'x' }, { red: 'solana' }]) assert.equal((await s.anunciar(1, malo)).codigo, 400);
+  assert.equal((await s.anunciar(1, { destino: OTRA })).codigo, 403);
+  assert.equal((await s.anunciar(1)).codigo, 201);
+  assert.equal((await s.anunciar(1, { cuenta: BETO })).datos.error, 'id-en-uso');
+  for (let i = 0; i < 25; i++) await s.m.anunciar({ id: id(i + 1), red: 'base', destino: G, cuenta: ANA, amount: '1000157', maxFee: '157', desdeBloque: '1', paso: 'permiso' }, 'ip');
+  assert.equal(((await s.m.anunciar({ id: id(99), red: 'base', destino: G, cuenta: ANA, amount: '1000157', maxFee: '157', desdeBloque: '1', paso: 'permiso' }, 'ip')) as Fila).codigo, 429);
 });

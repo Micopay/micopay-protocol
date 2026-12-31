@@ -10,6 +10,7 @@ import type { ClaveRed } from './redes';
  */
 export type Paso =
   | 'permiso' // se pidio el permiso
+  | 'autorizado' // el permiso ya esta en la red; falta pagar
   | 'firmando' // se pidio la firma del envio; puede que ya haya salido
   | 'enviado' // hay hash en la red de origen
   | 'llego'; // el USDC esta en la cuenta de destino
@@ -95,4 +96,4 @@ export function pagoDe(cobro: string): Almacen<Pago> {
 }
 
 /** Hay dinero en camino o por revisar: no se puede empezar otro envio. */
-export const enCurso = (i: EnvioGuardado | null): boolean => i !== null && i.paso !== 'permiso';
+export const enCurso = (i: EnvioGuardado | null): boolean => i !== null && i.paso !== 'permiso' && i.paso !== 'autorizado';

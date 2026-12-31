@@ -1820,10 +1820,6 @@
     "connectHint": "Conecta la billetera donde tienes tu USDC, como MetaMask. Solo veremos tu dirección y tu saldo.",
     "testTitle": "Versión de prueba",
     "testText": "Necesitas una billetera con redes de prueba, como MetaMask con Base Sepolia. No uses dinero real.",
-    "trustTitle": "Tú apruebas cada paso en tu billetera",
-    "trust1": "MicoPay no puede mover tu dinero.",
-    "trust2": "Solo autorizas el monto de este envío.",
-    "trust3": "Nunca te pediremos tu frase secreta.",
     "noWallet": "No encontramos una billetera en este navegador. Instala MetaMask y vuelve a cargar la página.",
     "confirmBtn": "Confirmar y traer USDC",
     "title": "Trae USDC desde otra red",
@@ -1837,19 +1833,14 @@
     "alreadyEnough": "Ya tienes suficiente USDC en tu cuenta MicoPay. No hace falta traer más.",
     "whichNetwork": "¿En qué red está tu USDC?",
     "insufficient": "No alcanza",
-    "noUsdc": "Esta billetera no tiene suficiente USDC en ninguna de las redes. Necesitas {{units}} USDC.",
-    "leavesFrom": "Sale de",
-    "arrivesTo": "Llega a",
+    "noUsdc": "Esta billetera no tiene {{units}} USDC, más la comisión, en una red compatible. Agrega USDC o usa otra billetera.",
     "yourAccount": "tu cuenta MicoPay",
-    "youSend": "Envías",
-    "sendFee": "Comisión del envío",
-    "upTo": "hasta {{units}} USDC",
-    "free": "Sin comisión",
     "marginNote": "Incluye 1 % por si cambia la tasa. Lo que sobre se queda en tu cuenta.",
-    "approveIn": "Aprobar en {{wallet}}",
-    "twoApprovals": "Tu billetera te pedirá hasta dos aprobaciones.",
-    "step1": "1 de 2: da permiso en {{wallet}}",
-    "step2": "2 de 2: envía desde {{wallet}}",
+    "step1": "Paso 1 de 2: autoriza {{total}} USDC",
+    "step2": {
+      "pagar": "Paso 2 de 2: paga {{total}} USDC",
+      "traer": "Paso 2 de 2: envía {{total}} USDC"
+    },
     "preparing": "Preparando el envío…",
     "onTheWay": "En camino",
     "onTheWayText": "Tu USDC va de {{network}} a tu cuenta MicoPay. Suele tardar menos de un minuto.",
@@ -1873,7 +1864,7 @@
     "stillYours": "Tu USDC está en tu cuenta MicoPay.",
     "otherAgent": "Elegir otro agente",
     "cancelled": "Cancelaste. No se movió tu dinero.",
-    "errNoGas": "Necesitas un poco de {{gas}} en {{network}} para pagar el envío.",
+    "errNoGas": "Te falta {{gas}} en {{network}} para la tarifa de la red. Agrega un poco o cambia de red.",
     "errNoUsdc": "No tienes suficiente USDC en {{network}}.",
     "errFailed": "Este envío falló en {{network}} y no movió tu USDC.",
     "errGeneric": "No pudimos completar este paso. No se envió tu USDC. Intenta de nuevo.",
@@ -1903,7 +1894,6 @@
     "errAccount": "No pudimos leer tu cuenta. Revisa tu conexión.",
     "errCopy": "No se pudo copiar. Mantén presionado el enlace para copiarlo.",
     "payHeading": "Págale a {{user}}",
-    "payAnyNetwork": "desde la red que prefieras",
     "payInvalid": "Este enlace no es válido o fue modificado. Pide uno nuevo. No se movió tu dinero.",
     "payLoading": "Revisando el enlace…",
     "payOffline": "No pudimos comprobar el enlace. No se movió tu dinero.",
@@ -1936,7 +1926,7 @@
     "copyValue": "Copiar {{name}}",
     "errCopyValue": "No se pudo copiar. Mantén presionado el texto.",
     "scanWallet": "Escanea este código con tu billetera, como MetaMask.",
-    "waitingWallet": "Esperando que apruebes la conexión en tu billetera…",
+    "waitingWallet": "Acepta la conexión en tu billetera. Todavía no pagas nada.",
     "back": "Volver",
     "errNetworks": "Tu billetera no ofrece las redes de prueba que necesitamos. Actívalas ahí o usa otra, como MetaMask con Base Sepolia.",
     "errConnect": "No pudimos conectar tu billetera. Intenta de nuevo.",
@@ -1964,8 +1954,72 @@
       "addressTitle": "Usa siempre el enlace",
       "address": "No compartas tu dirección de Stellar para que te envíen desde otra red.",
       "payWhat": "Pagas con USDC desde tu red y la otra persona lo recibe en su cuenta MicoPay. No necesitas crear una cuenta.",
-      "payHowTitle": "Dos aprobaciones",
-      "payHow": "Tu billetera te pedirá dos: una de permiso y otra de envío."
-    }
+      "payHowTitle": "Dos confirmaciones",
+      "payHow": "Primero autorizas el monto y después pagas. Tu dinero sale solo con la segunda. Si tu USDC está en un exchange, mándalo antes a una billetera propia."
+    },
+    "yourWallet": "tu billetera",
+    "step1Text": {
+      "pagar": "Confírmalo en {{wallet}}. Todavía no pagas.",
+      "traer": "Confírmalo en {{wallet}}. Tu dinero todavía no sale."
+    },
+    "step2Text": "Confírmalo en {{wallet}}. Con esto sale tu dinero.",
+    "authorizing": "Autorizando…",
+    "authorizingText": {
+      "pagar": "Todavía no has pagado.",
+      "traer": "Tu dinero todavía no ha salido."
+    },
+    "comeBack": "Luego regresa aquí.",
+    "comeBackPay": "Después regresa aquí para ver que llegó.",
+    "missing": {
+      "pagar": "Falta pagar",
+      "traer": "Falta enviarlo"
+    },
+    "missingText": "Ya autorizaste el monto, pero tu dinero no ha salido.",
+    "payNow": {
+      "pagar": "Pagar {{total}} USDC",
+      "traer": "Traer {{total}} USDC"
+    },
+    "startOver": "Empezar de nuevo",
+    "lookingForUsdc": "Buscando tu USDC…",
+    "reconnecting": "Reconectando con tu billetera…",
+    "youPay": {
+      "pagar": "Pagas",
+      "traer": "Envías"
+    },
+    "fromNetwork": "Desde {{network}}",
+    "changeNetwork": "Cambiar de red",
+    "gets": {
+      "pagar": "{{user}} recibe al menos",
+      "traer": "Llega a {{user}} al menos"
+    },
+    "feeUpTo": "Comisión del envío: hasta {{units}} USDC",
+    "twoSteps": "{{wallet}} te pedirá dos confirmaciones y cobrará la tarifa de la red:",
+    "twoSteps1": "Autorizar el monto",
+    "twoSteps2": {
+      "pagar": "Pagar",
+      "traer": "Enviar"
+    },
+    "continue": "Continuar",
+    "otherWallet": "Usar otra billetera",
+    "payWithMetaMask": "Pagar con MetaMask",
+    "noMetaMask": "¿No la tienes? Instálala, agrega USDC y vuelve a abrir este enlace.",
+    "continueInMetaMask": "Continúa en MetaMask. Aquí verás cuando se pague.",
+    "copyForWallet": "Copiar enlace para abrirlo en mi billetera",
+    "trust": "MicoPay no puede mover tu dinero. Nunca te pediremos tu frase secreta.",
+    "noUsdcUnread": "No encontramos {{units}} USDC en esta billetera, y alguna red no respondió. Agrega USDC o usa otra billetera.",
+    "errFee": "No pudimos calcular la comisión. No se movió tu dinero.",
+    "notAuthorized": "No autorizaste el monto. No se movió tu USDC.",
+    "errAuthorize": "No pudimos completar la autorización. Tu USDC no salió. Intenta de nuevo.",
+    "payCancelled": "Cancelaste el pago. Tu USDC no salió. Solo falta este paso.",
+    "errSwitch": "Para seguir, acepta el cambio a {{network}} en tu billetera.",
+    "errAccountChanged": "Cambiaste de cuenta en tu billetera. Vuelve a conectarla.",
+    "payInProcess": "Ya hay un pago en proceso para este enlace. No pagues otra vez.",
+    "payMine": "Si lo empezaste tú, continúa con la misma billetera. No se cobrará dos veces.",
+    "payMineBtn": "Fui yo, continuar",
+    "dontClose": "Pago enviado. No cierres esta página todavía.",
+    "rateMoved": "La tasa cambió y ese monto ya no alcanza. Empieza de nuevo; tu USDC no salió.",
+    "shareLink": "Compartir enlace",
+    "shareText": "Págame {{units}} USDC con este enlace: {{link}}",
+    "linkWeTell": "Te avisaremos cuando llegue. Puedes salir."
   }
 }

@@ -16,10 +16,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
-import { TransactionReceiptNotFoundError, bytesToHex, parseUnits } from 'viem';
+import { TransactionReceiptNotFoundError, bytesToHex, parseUnits, type Address } from 'viem';
 import { abrirAlmacen } from './almacen.js';
 import { crearMotor, type Cadenas, type Motor } from './motor.js';
-import { cliente, quemaEnRecibo, revisarRuta } from './quema.js';
+import { buscarQuema, cliente, quemaEnRecibo, revisarRuta } from './quema.js';
 import { RED_ACTIVA } from './redActiva.js';
 import { EN_MAINNET, REDES, STELLAR, type ClaveRed } from './redes.js';
 import { acunar, consultarIris, renovar, vencido } from './relayer.js';
@@ -59,6 +59,11 @@ const cadenas: Cadenas = {
   renovar: (a) => renovar(a.datos.nonce),
   puedeRecibir: (g, monto7) => revisarDestino(g, monto7).then(() => true, (e: unknown) => { if (e instanceof ErrorDestino) return false; throw e; }),
   entregar: (a, intento) => acunar(relayer, a, intento),
+  async buscar(red, cuenta, destino, id, desde) {
+    // El bloque lo dice quien paga: nunca se recorre mas que lo reciente (cerca de un dia en mainnet).
+    const minimo = await cliente(REDES[red]).getBlockNumber() - REDES[red].tramo * 12n;
+    return buscarQuema(REDES[red], cuenta as Address, destino, id, desde > minimo ? desde : minimo);
+  },
   revisarRed: (red) => revisarRuta(REDES[red]),
   saldoXlm: () => xlmLibre(relayer.publicKey()),
 };
@@ -78,13 +83,15 @@ async function atender(req: IncomingMessage) {
   const pedida = req.headers['x-cctp-red'];
   if (pedida && pedida !== RED_ACTIVA) return { codigo: 421, datos: { error: 'otra-red' } };
   if (!motor) return { codigo: 503, datos: { error: 'iniciando' } };
-  const [, tipo, id] = /^\/(envios|cobros|avisos|condiciones)\/(\w+)$/.exec(req.url ?? '') ?? [];
+  const [, tipo, id] = /^\/(envios|cobros|avisos|condiciones|anuncios)\/(\w+)$/.exec(req.url ?? '') ?? [];
   const ruta = `${req.method} ${tipo ? `/${tipo}/:id` : req.url}`;
   switch (ruta) {
     case 'GET /health': return motor.salud();
     case 'GET /condiciones/:id': return motor.condiciones(id!);
     case 'POST /cobros': return motor.crearCobro(await cuerpo(req));
     case 'GET /cobros/:id': return motor.verCobro(id!);
+    case 'POST /anuncios': return motor.anunciar(await cuerpo(req), ipDe(req));
+    case 'POST /anuncios/:id': return motor.cancelarAnuncio(id!);
     case 'POST /envios': return motor.registrarEnvio(await cuerpo(req), ipDe(req));
     case 'GET /envios/:id': return motor.verEnvio(id!);
     case 'GET /avisos': return motor.avisos();

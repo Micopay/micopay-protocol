@@ -51,6 +51,13 @@ export default {
       });
     }
 
+    // Cobro abierto desde MetaMask (`enlaceMetaMask`): aqui recupera el `#`. Solo los datos conocidos.
+    if (pathname === '/p') {
+      const recibidos = new URL(request.url).searchParams;
+      const datos = new URLSearchParams(['id', 'a', 'm', 'de', 'n'].flatMap((k) => (recibidos.has(k) ? [[k, recibidos.get(k)]] : [])));
+      return new Response(null, { status: 302, headers: { ...SECURITY_HEADERS, Location: `/#/pagar?${datos}`, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+    }
+
     const response = await env.ASSETS.fetch(request);
     const secured = new Response(response.body, response);
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) secured.headers.set(name, value);

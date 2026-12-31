@@ -1820,10 +1820,6 @@
     "connectHint": "Connect the wallet that holds your USDC, such as MetaMask. We will only see your address and balance.",
     "testTitle": "Test version",
     "testText": "You need a wallet with test networks, such as MetaMask with Base Sepolia. Do not use real money.",
-    "trustTitle": "You approve every step in your wallet",
-    "trust1": "MicoPay cannot move your money.",
-    "trust2": "You only authorize the amount of this transfer.",
-    "trust3": "We will never ask for your secret phrase.",
     "noWallet": "We found no wallet in this browser. Install MetaMask and reload the page.",
     "confirmBtn": "Confirm and bring USDC",
     "title": "Bring USDC from another network",
@@ -1837,19 +1833,14 @@
     "alreadyEnough": "You already have enough USDC in your MicoPay account. No need to bring more.",
     "whichNetwork": "Which network is your USDC on?",
     "insufficient": "Not enough",
-    "noUsdc": "This wallet does not have enough USDC on any of the networks. You need {{units}} USDC.",
-    "leavesFrom": "Leaves from",
-    "arrivesTo": "Arrives at",
+    "noUsdc": "This wallet does not have {{units}} USDC, plus the fee, on a supported network. Add USDC or use another wallet.",
     "yourAccount": "your MicoPay account",
-    "youSend": "You send",
-    "sendFee": "Transfer fee",
-    "upTo": "up to {{units}} USDC",
-    "free": "No fee",
     "marginNote": "Includes 1% in case the rate changes. Anything left stays in your account.",
-    "approveIn": "Approve in {{wallet}}",
-    "twoApprovals": "Your wallet will ask for up to two approvals.",
-    "step1": "1 of 2: give permission in {{wallet}}",
-    "step2": "2 of 2: send from {{wallet}}",
+    "step1": "Step 1 of 2: authorize {{total}} USDC",
+    "step2": {
+      "pagar": "Step 2 of 2: pay {{total}} USDC",
+      "traer": "Step 2 of 2: send {{total}} USDC"
+    },
     "preparing": "Preparing the transfer…",
     "onTheWay": "On the way",
     "onTheWayText": "Your USDC is going from {{network}} to your MicoPay account. It usually takes less than a minute.",
@@ -1873,7 +1864,7 @@
     "stillYours": "Your USDC is in your MicoPay account.",
     "otherAgent": "Choose another agent",
     "cancelled": "You cancelled. Your money did not move.",
-    "errNoGas": "You need a little {{gas}} on {{network}} to pay for the transfer.",
+    "errNoGas": "You need {{gas}} on {{network}} for the network fee. Add a little or change network.",
     "errNoUsdc": "You do not have enough USDC on {{network}}.",
     "errFailed": "This transfer failed on {{network}} and didn't move your USDC.",
     "errGeneric": "We could not complete this step. Your USDC was not sent. Try again.",
@@ -1903,7 +1894,6 @@
     "errAccount": "We could not read your account. Check your connection.",
     "errCopy": "Could not copy. Press and hold the link to copy it.",
     "payHeading": "Pay {{user}}",
-    "payAnyNetwork": "from the network you prefer",
     "payInvalid": "This link is not valid or was changed. Ask for a new one. Your money did not move.",
     "payLoading": "Checking the link…",
     "payOffline": "We could not check the link. Your money did not move.",
@@ -1936,7 +1926,7 @@
     "copyValue": "Copy {{name}}",
     "errCopyValue": "Could not copy. Press and hold the text.",
     "scanWallet": "Scan this code with your wallet, like MetaMask.",
-    "waitingWallet": "Waiting for you to approve the connection in your wallet…",
+    "waitingWallet": "Accept the connection in your wallet. You are not paying anything yet.",
     "back": "Back",
     "errNetworks": "Your wallet does not offer the test networks we need. Turn them on there or use another one, such as MetaMask with Base Sepolia.",
     "errConnect": "We could not connect your wallet. Try again.",
@@ -1964,8 +1954,72 @@
       "addressTitle": "Always use the link",
       "address": "Do not share your Stellar address to get paid from another network.",
       "payWhat": "You pay with USDC from your network and the other person receives it in their MicoPay account. You do not need an account.",
-      "payHowTitle": "Two approvals",
-      "payHow": "Your wallet will ask for two: one for permission and one to send."
-    }
+      "payHowTitle": "Two confirmations",
+      "payHow": "First you authorize the amount, then you pay. Your money only leaves with the second one. If your USDC is on an exchange, send it to your own wallet first."
+    },
+    "yourWallet": "your wallet",
+    "step1Text": {
+      "pagar": "Confirm it in {{wallet}}. You are not paying yet.",
+      "traer": "Confirm it in {{wallet}}. Your money does not leave yet."
+    },
+    "step2Text": "Confirm it in {{wallet}}. This is when your money leaves.",
+    "authorizing": "Authorizing…",
+    "authorizingText": {
+      "pagar": "You have not paid yet.",
+      "traer": "Your money has not left yet."
+    },
+    "comeBack": "Then come back here.",
+    "comeBackPay": "Then come back here to see it arrive.",
+    "missing": {
+      "pagar": "You still need to pay",
+      "traer": "You still need to send it"
+    },
+    "missingText": "You authorized the amount, but your money has not left.",
+    "payNow": {
+      "pagar": "Pay {{total}} USDC",
+      "traer": "Bring {{total}} USDC"
+    },
+    "startOver": "Start over",
+    "lookingForUsdc": "Looking for your USDC…",
+    "reconnecting": "Reconnecting to your wallet…",
+    "youPay": {
+      "pagar": "You pay",
+      "traer": "You send"
+    },
+    "fromNetwork": "From {{network}}",
+    "changeNetwork": "Change network",
+    "gets": {
+      "pagar": "{{user}} gets at least",
+      "traer": "Arrives in {{user}}, at least"
+    },
+    "feeUpTo": "Transfer fee: up to {{units}} USDC",
+    "twoSteps": "{{wallet}} will ask you to confirm twice and will charge the network fee:",
+    "twoSteps1": "Authorize the amount",
+    "twoSteps2": {
+      "pagar": "Pay",
+      "traer": "Send"
+    },
+    "continue": "Continue",
+    "otherWallet": "Use another wallet",
+    "payWithMetaMask": "Pay with MetaMask",
+    "noMetaMask": "Do not have it? Install it, add USDC and open this link again.",
+    "continueInMetaMask": "Continue in MetaMask. You will see here when it is paid.",
+    "copyForWallet": "Copy link to open it in my wallet",
+    "trust": "MicoPay cannot move your money. We will never ask for your secret phrase.",
+    "noUsdcUnread": "We could not find {{units}} USDC in this wallet, and a network did not respond. Add USDC or use another wallet.",
+    "errFee": "We could not calculate the fee. Your money did not move.",
+    "notAuthorized": "You did not authorize the amount. Your USDC did not move.",
+    "errAuthorize": "We could not complete the authorization. Your USDC did not leave. Try again.",
+    "payCancelled": "You cancelled the payment. Your USDC did not leave. Only this step is missing.",
+    "errSwitch": "To continue, accept the switch to {{network}} in your wallet.",
+    "errAccountChanged": "You changed accounts in your wallet. Connect it again.",
+    "payInProcess": "There is already a payment in progress for this link. Do not pay again.",
+    "payMine": "If you started it, continue with the same wallet. You will not be charged twice.",
+    "payMineBtn": "It was me, continue",
+    "dontClose": "Payment sent. Do not close this page yet.",
+    "rateMoved": "The rate changed and that amount is no longer enough. Start over; your USDC did not leave.",
+    "shareLink": "Share link",
+    "shareText": "Pay me {{units}} USDC with this link: {{link}}",
+    "linkWeTell": "We will let you know when it arrives. You can leave."
   }
 }

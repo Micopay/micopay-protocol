@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react';
 import { createWalletClient, custom, erc20Abi, getAddress, numberToHex, type EIP1193Provider, type WalletClient } from 'viem';
 import { REDES, type ClaveRed, type Red } from './redes';
-import { cadena, cliente } from './quema';
+import { cadena, cliente, gasAlcanza } from './quema';
+import i18n from '../../i18n';
 import type { SesionWc } from './walletConnectEvm';
 
 /**
@@ -11,7 +12,7 @@ import type { SesionWc } from './walletConnectEvm';
  */
 interface Detalle { info: { uuid: string; name: string; icon: string; rdns: string }; provider: EIP1193Provider }
 export interface Opcion { uuid: string; nombre: string; icono: string }
-export interface Conectada { nombre: string; cuenta: `0x${string}`; saldos: Partial<Record<ClaveRed, bigint>>; /** Si la billetera solo aprobo algunas. */ redes?: ClaveRed[]; /** Enlace que abre su app, si vino del celular. */ app?: string }
+export interface Conectada { nombre: string; cuenta: `0x${string}`; saldos: Partial<Record<ClaveRed, bigint>>; /** Redes que todavia no contestan. */ pendientes?: ClaveRed[]; /** Si alcanza el gas para las dos firmas; sin dato, no se sabe. */ gas?: Partial<Record<ClaveRed, boolean>>; /** Si la billetera solo aprobo algunas. */ redes?: ClaveRed[]; /** Enlace que abre su app, si vino del celular. */ app?: string }
 
 const detectadas = new Map<string, Detalle>();
 let opciones: Opcion[] = [];
@@ -22,6 +23,12 @@ const oyentes = new Set<() => void>();
 const avisar = () => oyentes.forEach((f) => f());
 const suscribir = (f: () => void) => { oyentes.add(f); return () => { oyentes.delete(f); }; };
 
+const INYECTADA = 'window.ethereum';
+function agregar(d: Detalle): void {
+  detectadas.set(d.info.uuid, d);
+  opciones = [...detectadas.values()].map(({ info }) => ({ uuid: info.uuid, nombre: info.name, icono: info.icon }));
+  avisar();
+}
 let buscando = false;
 /** EIP-6963: cada extension se anuncia sola, asi no se pelean por `window.ethereum`. */
 export function buscarBilleteras(): void {
@@ -30,24 +37,47 @@ export function buscarBilleteras(): void {
     window.addEventListener('eip6963:announceProvider', (e) => {
       const d = (e as CustomEvent<Detalle>).detail;
       if (!d?.info?.uuid || detectadas.has(d.info.uuid)) return;
-      detectadas.set(d.info.uuid, d);
-      opciones = [...detectadas.values()].map(({ info }) => ({ uuid: info.uuid, nombre: info.name, icono: info.icon }));
-      avisar();
+      detectadas.delete(INYECTADA);
+      agregar(d);
     });
+    // Algunos navegadores de billeteras solo ponen `window.ethereum`.
+    setTimeout(() => {
+      const e = (window as { ethereum?: EIP1193Provider & { isMetaMask?: boolean } }).ethereum;
+      if (e?.request && !detectadas.size) agregar({ info: { uuid: INYECTADA, name: e.isMetaMask ? 'MetaMask' : i18n.t('otraRed.yourWallet'), icon: '', rdns: '' }, provider: e });
+    }, 250);
   }
   window.dispatchEvent(new Event('eip6963:requestProvider'));
 }
 
-/** Una red que no contesta queda sin saldo (no en cero). */
-async function leerSaldos(cuenta: `0x${string}`): Promise<Conectada['saldos']> {
-  const claves = Object.keys(REDES) as ClaveRed[];
-  const r = await Promise.allSettled(claves.map((c) =>
-    Promise.race([
-      cliente(REDES[c]).readContract({ address: REDES[c].usdc, abi: erc20Abi, functionName: 'balanceOf', args: [cuenta] }),
-      // Una red lenta no debe dejar a la persona viendo "conectando".
-      new Promise<never>((_, no) => { setTimeout(() => no(new Error('tarde')), 8000); }),
-    ])));
-  return Object.fromEntries(claves.flatMap((c, i) => { const x = r[i]!; return x.status === 'fulfilled' ? [[c, x.value]] : []; }));
+const CLAVES = Object.keys(REDES) as ClaveRed[];
+/** Una red lenta no debe dejar a la persona esperando. */
+const aTiempo = <R>(p: Promise<R>): Promise<R> => Promise.race([p, new Promise<never>((_, no) => { setTimeout(() => no(new Error('tarde')), 8000); })]);
+
+/** Cada red aparece en cuanto contesta. La que no contesta queda sin saldo (no en cero). */
+async function leerSaldos(cuenta: `0x${string}`): Promise<void> {
+  const poner = (c: ClaveRed, saldo?: bigint, gas?: boolean) => {
+    if (conectada?.cuenta !== cuenta) return;
+    conectada = {
+      ...conectada, pendientes: conectada.pendientes?.filter((x) => x !== c),
+      saldos: saldo === undefined ? conectada.saldos : { ...conectada.saldos, [c]: saldo },
+      gas: gas === undefined ? conectada.gas : { ...conectada.gas, [c]: gas },
+    };
+    avisar();
+  };
+  await Promise.all(CLAVES.map(async (c) => {
+    const pub = cliente(REDES[c]);
+    const [saldo, gas] = await Promise.allSettled([
+      aTiempo(pub.readContract({ address: REDES[c].usdc, abi: erc20Abi, functionName: 'balanceOf', args: [cuenta] })),
+      aTiempo(gasAlcanza(REDES[c], cuenta, pub)),
+    ]);
+    poner(c, saldo.status === 'fulfilled' ? saldo.value : undefined, gas.status === 'fulfilled' ? gas.value : undefined);
+  }));
+}
+/** Conectada se muestra ya; los saldos llegan despues. */
+function mostrar(c: Pick<Conectada, 'nombre' | 'cuenta' | 'redes' | 'app'>): void {
+  conectada = { ...c, saldos: {}, pendientes: CLAVES };
+  avisar();
+  void leerSaldos(c.cuenta);
 }
 
 export async function conectar(uuid: string): Promise<void> {
@@ -56,10 +86,11 @@ export async function conectar(uuid: string): Promise<void> {
   const cuentas = await d.provider.request({ method: 'eth_requestAccounts' });
   const cuenta = getAddress(cuentas[0]!);
   proveedor = d.provider;
-  conectada = { nombre: d.info.name, cuenta, saldos: await leerSaldos(cuenta) };
   // Si cambia de cuenta en la extension, lo que se mostraba ya no es cierto.
-  (d.provider as { on?: (e: string, f: () => void) => void }).on?.('accountsChanged', desconectar);
-  avisar();
+  (d.provider as { on?: (e: string, f: (c: string[]) => void) => void }).on?.('accountsChanged', (c) => {
+    if (proveedor === d.provider && c[0]?.toLowerCase() !== conectada?.cuenta.toLowerCase()) desconectar();
+  });
+  mostrar({ nombre: d.info.name, cuenta });
 }
 
 /** Conectar una billetera del celular; `alEnlace` recibe el codigo de conexion. */
@@ -84,28 +115,27 @@ export async function recuperarCelular(): Promise<void> {
 async function adoptar(s: SesionWc): Promise<void> {
   const [cuenta] = await s.provider.request({ method: 'eth_accounts' });
   const direccion = getAddress(cuenta!);
-  // Todas, no solo las aprobadas: asi se le puede decir cual le falta activar.
-  const saldos = await leerSaldos(direccion);
   proveedor = s.provider;
   cerrarSesion = s.cerrar;
-  conectada = { nombre: s.nombre, cuenta: direccion, saldos, redes: s.redes, app: s.app };
-  avisar();
+  // Se leen todas las redes, no solo las aprobadas: asi se le puede decir cual le falta activar.
+  mostrar({ nombre: s.nombre, cuenta: direccion, redes: s.redes, app: s.app });
 }
 
 export async function refrescarSaldos(): Promise<void> {
-  if (!conectada) return;
-  const { cuenta } = conectada;
-  const saldos = await leerSaldos(cuenta);
-  if (conectada?.cuenta === cuenta) { conectada = { ...conectada, saldos }; avisar(); }
+  if (conectada) await leerSaldos(conectada.cuenta);
 }
 
 function olvidar(): void { conectada = null; proveedor = null; cerrarSesion = null; avisar(); }
 export function desconectar(): void { cerrarSesion?.(); olvidar(); }
 
+export class OtraCuenta extends Error {}
 /** Cliente para firmar, ya puesto en la red pedida; la agrega si la billetera no la tiene. */
 export async function firmarEn(red: Red): Promise<WalletClient> {
   if (!proveedor || !conectada) throw new Error('Sin billetera conectada');
   const chainId = numberToHex(red.chainId);
+  // No todas avisan al cambiar de cuenta: pagar con otra perderia el rastro del envio.
+  const [activa] = await proveedor.request({ method: 'eth_accounts' });
+  if (activa?.toLowerCase() !== conectada.cuenta.toLowerCase()) { desconectar(); throw new OtraCuenta('Cambio la cuenta'); }
   try {
     await proveedor.request({ method: 'wallet_switchEthereumChain', params: [{ chainId }] });
   } catch (e) {
@@ -126,7 +156,7 @@ export function rechazo(e: unknown): boolean {
   return false;
 }
 
-/** La red propuesta: la primera que alcanza; las rapidas y baratas van primero en `REDES`. */
+/** La primera con saldo suficiente, aunque la billetera no la haya compartido. */
 export const redQueAlcanza = (s: Conectada['saldos'], minimo: bigint, redes?: ClaveRed[]): ClaveRed | null =>
   (Object.keys(REDES) as ClaveRed[]).find((c) => (redes?.includes(c) ?? true) && (s[c] ?? 0n) >= minimo && (s[c] ?? 0n) > 0n) ?? null;
 /** La red con mas USDC, para mostrar un saldo antes de saber cuanto se necesita. */

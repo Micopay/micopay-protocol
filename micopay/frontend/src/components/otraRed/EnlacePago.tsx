@@ -9,6 +9,14 @@ import { ensureTrustline } from '../../services/payment';
 import { Aviso } from './piezas-base';
 import { tengo6, tengo7 } from './formato';
 
+// Aqui y no en `walletConnectEvm`, para no descargar el codigo de las otras redes.
+const EN_CELULAR = /Android|iPhone|iPad/i.test(navigator.userAgent);
+/** El menu del telefono. En el APK no existe, y ahi se abre WhatsApp. */
+async function compartir(text: string): Promise<void> {
+  if (!navigator.share) { window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener'); return; }
+  await navigator.share({ text }).catch(() => { /* cerro el menu */ });
+}
+
 /** Recibir · "Desde otra red": crear un enlace, compartirlo y ver cuando llega. */
 export default function EnlacePago({ cuenta, token, onConvertir }: { cuenta: string; token: string; onConvertir: () => void }) {
   const { t } = useTranslation();
@@ -80,7 +88,9 @@ export default function EnlacePago({ cuenta, token, onConvertir }: { cuenta: str
         <p className="num text-center font-headline text-3xl font-bold">{tengo6(BigInt(cobro.neto6))} USDC</p>
         <div className="flex justify-center rounded-sm border-2 border-tinta bg-papel p-5"><QRCodeSVG value={enlace} size={200} bgColor="transparent" fgColor="#16130f" level="M" /></div>
         <p role="status" className="text-center text-sm">{t(servidor?.pagos.length ? 'otraRed.linkOnTheWay' : 'otraRed.linkWaiting')}</p>
-        <Button type="button" block onClick={() => void navigator.clipboard.writeText(enlace).then(() => { setCopiado(true); setTimeout(() => setCopiado(false), 2000); }).catch(() => setError(t('otraRed.errCopy')))}>
+        <p className="text-center text-sm text-gris">{t('otraRed.linkWeTell')}</p>
+        {EN_CELULAR ? <Button type="button" block onClick={() => void compartir(t('otraRed.shareText', { units: tengo6(BigInt(cobro.neto6)), link: enlace }))}>{t('otraRed.shareLink')}</Button> : null}
+        <Button type="button" variant={EN_CELULAR ? 'ghost' : 'primary'} block onClick={() => void navigator.clipboard.writeText(enlace).then(() => { setCopiado(true); setTimeout(() => setCopiado(false), 2000); }).catch(() => setError(t('otraRed.errCopy')))}>
           {t(copiado ? 'otraRed.linkCopied' : 'otraRed.copyLink')}
         </Button>
         <p className="select-all break-all text-[12px] text-gris">{enlace}</p>

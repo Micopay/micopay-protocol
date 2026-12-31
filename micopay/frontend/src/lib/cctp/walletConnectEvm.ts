@@ -88,6 +88,9 @@ export async function conectarWc(alEnlace: (uri: string) => void, alCerrarse: ()
   return armar(c, sesion, alCerrarse);
 }
 
+/** Se quedo una conexion a medias o lista antes de recargar. */
+export const hayPorRecuperar = (): boolean => HAY_WALLETCONNECT && marca() !== null;
+
 /** La conexion que la persona ya aprobo, si la pagina se recargo. Null si no hay ninguna. */
 export async function recuperarWc(alCerrarse: () => void): Promise<SesionWc | null> {
   const m = marca();
