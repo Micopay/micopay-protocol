@@ -82,6 +82,18 @@ async function testEscrowAndOtherOpsAreSkipped() {
   console.log("  ✓ el escrow, otras operaciones, pagos a si mismo y fallidos no salen");
 }
 
+async function testCctpArrival() {
+  const me = address("m");
+  const forwarder = "CBZL2IH7F6BIDAA3WBNXYKIXSATJGMSW7K5P5MJ6STX5RXN47TZJDF5T";
+  // Inicio real del mensaje entregado en mainnet el 2026-12-31 (b973fe66…), desde Base.
+  const parameters = [{ value: "", type: "Address" }, { value: "", type: "Sym" }, { value: "AAAADQAAAeAAAAABAAAABgAAABt19vJ7idky", type: "Bytes" }];
+  const change = { type: "transfer", from: forwarder, to: me, amount: "1.0000270", asset_type: "credit_alphanum4", asset_code: "USDC" };
+  const got = toHistoryItem(op({ type: "invoke_host_function", parameters, asset_balance_changes: [{ ...change, type: "mint", to: forwarder }, change] }) as any, me);
+  deepStrictEqual([got?.direction, got?.amount, got?.asset, got?.source_network], ["in", "1.0000270", "USDC", "Base"]);
+  strictEqual(toHistoryItem(op({ type: "invoke_host_function", parameters, asset_balance_changes: [{ ...change, from: address("c") }] }) as any, me), null);
+  console.log("  ✓ el USDC que llega desde otra red sale con su red; lo de otros contratos no");
+}
+
 async function testCreateAccountAndPathPayment() {
   const me = address("m");
   const funder = address("f");
@@ -122,6 +134,7 @@ async function main() {
   console.log("\n  Transferencias en el Historial:\n");
   await testInAndOutWithUsernames();
   await testEscrowAndOtherOpsAreSkipped();
+  await testCctpArrival();
   await testCreateAccountAndPathPayment();
   await testUnfundedAccountIsEmpty();
   await testHorizonErrorThrows();

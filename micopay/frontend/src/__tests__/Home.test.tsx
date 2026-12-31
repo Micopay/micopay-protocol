@@ -10,6 +10,7 @@ import { useWalletBalance } from '../hooks/useWalletBalance';
 
 vi.mock('../services/api', () => ({
   getTradeHistory: vi.fn(),
+  getPaymentHistory: vi.fn(async () => []),
   getCurrentUser: vi.fn(),
   getMerchantTrades: vi.fn(),
   getXlmMxnRate: vi.fn(),
@@ -115,6 +116,16 @@ describe('Home — pending-trades badge', () => {
 
     expect(screen.getByText(/hola, juan/i)).toBeInTheDocument();
     expect(screen.queryByText('0')).not.toBeInTheDocument();
+  });
+});
+
+describe('Home — actividad reciente', () => {
+  it('muestra el USDC que llego desde otra red', async () => {
+    mockGetTradeHistory.mockResolvedValue([]);
+    vi.mocked(api.getPaymentHistory).mockResolvedValue([{ id: '1', tx_hash: 'a'.repeat(64), created_at: '2026-12-31T20:10:52Z', direction: 'in', amount: '1.0000270', asset: 'USDC', counterparty: 'CBZL', counterparty_username: null, source_network: 'Base' }]);
+    render(<Home {...createProps()} />);
+    expect(await screen.findByText('Desde Base')).toBeInTheDocument();
+    expect(screen.getByText('+1.000027 USDC')).toBeInTheDocument();
   });
 });
 
@@ -265,7 +276,7 @@ describe('el orden de Inicio pone la acción antes que el registro', () => {
   it('el historial de Inicio está acotado', () => {
     // Sin tope volvería a empujar hacia abajo lo que venga después.
     expect(source).toContain('HOME_HISTORY_LIMIT');
-    expect(source).toMatch(/trades\.slice\(0, HOME_HISTORY_LIMIT\)/);
+    expect(source).toMatch(/\.slice\(0, HOME_HISTORY_LIMIT\)/);
   });
 });
 

@@ -720,6 +720,8 @@ export interface PaymentHistoryItem {
   asset: string;
   counterparty: string;
   counterparty_username: string | null;
+  /** Red de origen, si es USDC que llego desde otra red. */
+  source_network?: string;
 }
 
 export async function getPaymentHistory(token: string): Promise<PaymentHistoryItem[]> {

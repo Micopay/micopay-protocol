@@ -8,7 +8,8 @@
  * cruzo un pago: esto no sirve para averiguar de quien es cualquier direccion.
  *
  * Los movimientos del escrow son `invoke_host_function`, no pagos, asi que no
- * salen aqui: ya se ven como operacion.
+ * salen aqui: ya se ven como operacion. La excepcion es el USDC que llega desde
+ * otra red: lo entrega un contrato de Circle y no hay otra pantalla que lo muestre.
  */
 import db from '../db/schema.js';
 import { config } from '../config.js';
@@ -37,7 +38,16 @@ export interface PaymentHistoryItem {
   asset: string;
   counterparty: string;
   counterparty_username: string | null;
+  /** Red de origen, si llego por CCTP: "Base". */
+  source_network?: string;
 }
+
+/** Contrato de Circle que entrega el USDC que viene de otra red. */
+const CCTP_FORWARDERS: readonly string[] = [
+  'CBZL2IH7F6BIDAA3WBNXYKIXSATJGMSW7K5P5MJ6STX5RXN47TZJDF5T', // PUBLIC
+  'CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ', // TESTNET
+];
+const CCTP_DOMAINS: Record<number, string> = { 0: 'Ethereum', 1: 'Avalanche', 3: 'Arbitrum', 6: 'Base', 7: 'Polygon' };
 
 interface HorizonOp {
   id: string;
@@ -57,6 +67,8 @@ interface HorizonOp {
   asset_code?: string;
   source_asset_type?: string;
   source_asset_code?: string;
+  parameters?: { value: string; type: string }[];
+  asset_balance_changes?: { type: string; from?: string; to?: string; amount: string; asset_type?: string; asset_code?: string }[];
 }
 
 function code(type: string | undefined, assetCode: string | undefined): string {
@@ -76,6 +88,18 @@ export function toHistoryItem(op: HorizonOp, me: string): Omit<PaymentHistoryIte
       return { ...base, direction: 'out', amount: op.starting_balance ?? '0', asset: 'XLM', counterparty: op.account };
     }
     return null;
+  }
+
+  if (op.type === 'invoke_host_function') {
+    const llegada = op.asset_balance_changes?.find((c) => c.type === 'transfer' && c.to === me && CCTP_FORWARDERS.includes(c.from ?? ''));
+    if (!llegada) return null;
+    // Tercer parametro: el mensaje de Circle en XDR (tipo, largo) y dentro version y dominio de origen.
+    const mensaje = Buffer.from(op.parameters?.[2]?.value ?? '', 'base64');
+    const red = mensaje.length >= 16 ? CCTP_DOMAINS[mensaje.readUInt32BE(12)] : undefined;
+    return {
+      ...base, direction: 'in', amount: llegada.amount, asset: code(llegada.asset_type, llegada.asset_code),
+      counterparty: llegada.from!, ...(red ? { source_network: red } : {}),
+    };
   }
 
   const isPath = op.type === 'path_payment_strict_send' || op.type === 'path_payment_strict_receive';

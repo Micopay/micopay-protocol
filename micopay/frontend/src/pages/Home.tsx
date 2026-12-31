@@ -1,3 +1,4 @@
+import PaymentRow from '../components/PaymentRow';
 import { useState, useEffect, useCallback } from 'react';
 import { IS_EXTERNAL_SIGNER } from '../lib/signer/mode';
 import { useTranslation } from 'react-i18next';
@@ -5,7 +6,9 @@ import { Label, MoneyBlock } from '../components/ui';
 import { Logo } from '../components/Logo';
 import ErrorBanner from '../components/ErrorBanner';
 import {
+  getPaymentHistory,
   getTradeHistory,
+  type PaymentHistoryItem,
   getMerchantTrades,
   getXlmMxnRate,
   TradeHistoryItem,
@@ -98,9 +101,12 @@ const Home = ({
     }
   }, [walletBalanceError]);
 
+  const [payments, setPayments] = useState<PaymentHistoryItem[]>([]);
   const loadHistory = useCallback(() => {
     if (!token) return;
     setHistoryError(null);
+    // Las transferencias completan la lista; si fallan, no tapan lo demas.
+    getPaymentHistory(token).then(setPayments).catch(() => setPayments([]));
     getTradeHistory(token)
       .then(setTrades)
       .catch((e) => {
@@ -108,6 +114,11 @@ const Home = ({
         setTrades([]);
       });
   }, [token]);
+
+  const actividad = [
+    ...trades.map((trade) => ({ at: Date.parse(trade.created_at), trade, payment: null })),
+    ...payments.map((payment) => ({ at: Date.parse(payment.created_at), trade: null, payment })),
+  ].sort((a, b) => b.at - a.at).slice(0, HOME_HISTORY_LIMIT);
 
   const loadPendingCount = useCallback(() => {
     if (!merchantToken) return;
@@ -485,7 +496,7 @@ const Home = ({
               onDismiss={() => setHistoryError(null)}
               supportState="HOME_HISTORY"
             />
-          ) : trades.length === 0 ? (
+          ) : actividad.length === 0 ? (
             <div className="bg-papel rounded-sm border-2 border-tinta p-6 text-center">
               <span
                 aria-hidden="true"
@@ -499,7 +510,8 @@ const Home = ({
             </div>
           ) : (
             <div className="bg-papel rounded-sm border-2 border-tinta divide-y divide-linea">
-              {trades.slice(0, HOME_HISTORY_LIMIT).map((trade) => {
+              {actividad.map(({ trade, payment }) => {
+                if (payment) return <PaymentRow key={`p-${payment.id}`} payment={payment} plano />;
                 const s = {
                   label: t(`home.status.${trade.status}`, { defaultValue: trade.status }),
                   color: STATUS_COLOR[trade.status] ?? "text-gris",

@@ -1238,6 +1238,7 @@
       "refunded": "Reembolsados"
     },
     "from": "De {{who}}",
+    "fromNetwork": "Desde {{network}}",
     "to": "A {{who}}",
     "received": "Recibido",
     "sent": "Enviado"
