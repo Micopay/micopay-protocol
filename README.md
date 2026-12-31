@@ -51,9 +51,29 @@ the published web app. The payer used MetaMask on a phone.
 
 ### Try it or check it
 
-- **Web:** open [app.micopay.com.mx](https://app.micopay.com.mx) and choose
-  **Testnet**. To pay you need a wallet with Base Sepolia, a little test ETH, and
-  test USDC from [faucet.circle.com](https://faucet.circle.com).
+- **Pay a test link yourself** (test money, no MicoPay account, no Stellar wallet).
+  On a computer, you need MetaMask with Base Sepolia, a little test ETH for gas,
+  and test USDC from [faucet.circle.com](https://faucet.circle.com).
+  1. Open any of these 0.50 USDC links. Each one is for a single payment; if it
+     says it was already paid, use the next one:
+  [1](https://app.micopay.com.mx/#/pagar?id=0x17f58501a4814b0ece7011dd60528854&a=GACTPEP3NJDIGEMRRRHPNNIOVM6DVXMI6TVQ3XQW7X2JRC624KN3BC5T&m=500000&de=micopay_demo) ·
+  [2](https://app.micopay.com.mx/#/pagar?id=0x22ef20dd35451b284c6e24a9c628eceb&a=GACTPEP3NJDIGEMRRRHPNNIOVM6DVXMI6TVQ3XQW7X2JRC624KN3BC5T&m=500000&de=micopay_demo) ·
+  [3](https://app.micopay.com.mx/#/pagar?id=0x50839ad37757a5d7968d33ca86b5b4f4&a=GACTPEP3NJDIGEMRRRHPNNIOVM6DVXMI6TVQ3XQW7X2JRC624KN3BC5T&m=500000&de=micopay_demo) ·
+  [4](https://app.micopay.com.mx/#/pagar?id=0x4f393c1a9a6dd8097e9a8c590efa9686&a=GACTPEP3NJDIGEMRRRHPNNIOVM6DVXMI6TVQ3XQW7X2JRC624KN3BC5T&m=500000&de=micopay_demo) ·
+  [5](https://app.micopay.com.mx/#/pagar?id=0xbb56e2b6b42a444c21559e92e837062c&a=GACTPEP3NJDIGEMRRRHPNNIOVM6DVXMI6TVQ3XQW7X2JRC624KN3BC5T&m=500000&de=micopay_demo) ·
+  [6](https://app.micopay.com.mx/#/pagar?id=0x61b53b4784d53128ce30e628fbba4280&a=GACTPEP3NJDIGEMRRRHPNNIOVM6DVXMI6TVQ3XQW7X2JRC624KN3BC5T&m=500000&de=micopay_demo) ·
+  [7](https://app.micopay.com.mx/#/pagar?id=0xae4fa58703c2bbb7b7f6f22317a8fe4f&a=GACTPEP3NJDIGEMRRRHPNNIOVM6DVXMI6TVQ3XQW7X2JRC624KN3BC5T&m=500000&de=micopay_demo) ·
+  [8](https://app.micopay.com.mx/#/pagar?id=0xbbea5e8886018ae5ded37ea03b6e8955&a=GACTPEP3NJDIGEMRRRHPNNIOVM6DVXMI6TVQ3XQW7X2JRC624KN3BC5T&m=500000&de=micopay_demo) ·
+  [9](https://app.micopay.com.mx/#/pagar?id=0x6eb3c15f0345a48f2dbfb49340c5fd2e&a=GACTPEP3NJDIGEMRRRHPNNIOVM6DVXMI6TVQ3XQW7X2JRC624KN3BC5T&m=500000&de=micopay_demo) ·
+  [10](https://app.micopay.com.mx/#/pagar?id=0xf529f8447b3169a95f2dbb4ec2d8074f&a=GACTPEP3NJDIGEMRRRHPNNIOVM6DVXMI6TVQ3XQW7X2JRC624KN3BC5T&m=500000&de=micopay_demo) ·
+  [11](https://app.micopay.com.mx/#/pagar?id=0xf0c57219ac51324b0279d5ed4690c7f5&a=GACTPEP3NJDIGEMRRRHPNNIOVM6DVXMI6TVQ3XQW7X2JRC624KN3BC5T&m=500000&de=micopay_demo) ·
+  [12](https://app.micopay.com.mx/#/pagar?id=0xb4b5c6a626d49b33cf64d3c6fe0e4b6f&a=GACTPEP3NJDIGEMRRRHPNNIOVM6DVXMI6TVQ3XQW7X2JRC624KN3BC5T&m=500000&de=micopay_demo)
+  2. Connect MetaMask, tap **Continuar**, and confirm twice: authorize, then pay.
+  3. Watch it arrive on Stellar. Our own run took
+     [39 seconds](https://stellar.expert/explorer/testnet/tx/a9a603c93e09520b1a6ed218c36c5961dab30f984ebeac0e1afc1e7fea0247f4)
+     with an automated wallet.
+- **Create your own link:** open [app.micopay.com.mx](https://app.micopay.com.mx),
+  choose **Testnet**, and sign in with a Stellar wallet.
 - **Check our testnet evidence, without keys or funds** (Node.js 22):
 
   ```bash
@@ -156,7 +176,8 @@ and coordinate cash deposits and withdrawals in Mexican pesos. The app combines
 a Stellar wallet, a provider map, chat, and Soroban escrow.
 
 This repository contains the **MicoPay mobile app and its supporting backend**.
-ZK, AI-agent, x402, Bazaar, atomic-swap, and cross-chain work lives in
+USDC from other networks lives here, in [`cctp/`](./cctp). ZK, AI-agent, x402,
+Bazaar, atomic-swap, and other cross-chain work lives in
 **[MicoPay Bridge](https://github.com/Micopay/micopaybridge)**. Its code and
 product documentation are intentionally not duplicated here.
 
@@ -167,7 +188,7 @@ so it can be locked in the escrow and exchanged for cash. It is off by default.
 ### Future integration possibilities
 
 Connecting the app's cash network to AI assistants, bots, or paid APIs is a possible
-future development direction. The related x402, ZK, atomic-swap, and cross-chain
+future development direction. The related x402, ZK, atomic-swap, and other cross-chain
 work lives in MicoPay Bridge. **The combined agent-to-cash experience is not
 fully implemented or available end to end in these early stages of the app.**
 Individual prototypes or components do not establish that the complete integration
