@@ -85,7 +85,7 @@ const TABLAS: Record<RedStellar, Record<ClaveRed, Red>> = {
       explorador: 'https://basescan.org',
     },
     arbitrum: {
-      clave: 'arbitrum', nombre: 'Arbitrum', dominio: 3, chainId: 42161, gas: 'ETH', umbral: 1000, tramo: 10000n,
+      clave: 'arbitrum', nombre: 'Arbitrum', dominio: 3, chainId: 42161, gas: 'ETH', umbral: 1000, tramo: 100000n,
       rpc: 'https://arb1.arbitrum.io/rpc',
       usdc: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
       explorador: 'https://arbiscan.io',

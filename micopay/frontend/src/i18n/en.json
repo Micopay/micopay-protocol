@@ -1810,7 +1810,7 @@
     "balanceOption": "your MicoPay balance",
     "youHave": "You have {{units}} USDC",
     "youHaveIn": "You have {{units}} USDC on {{network}}",
-    "whatIs": "What is USDC from another network",
+    "whatIs": "What is USDC from another network",
     "connectWith": "Connect {{wallet}}",
     "connecting": "Connecting…",
     "change": "Change",
