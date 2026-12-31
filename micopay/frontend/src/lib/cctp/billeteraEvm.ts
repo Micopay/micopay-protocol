@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { createWalletClient, custom, erc20Abi, getAddress, numberToHex, type EIP1193Provider, type WalletClient } from 'viem';
 import { REDES, type ClaveRed, type Red } from './redes';
 import { cadena, cliente } from './quema';
+import type { SesionWc } from './walletConnectEvm';
 
 /**
  * La billetera de ORIGEN (MetaMask u otra), aparte de la de Stellar. Solo se
@@ -41,7 +42,11 @@ export function buscarBilleteras(): void {
 async function leerSaldos(cuenta: `0x${string}`): Promise<Conectada['saldos']> {
   const claves = Object.keys(REDES) as ClaveRed[];
   const r = await Promise.allSettled(claves.map((c) =>
-    cliente(REDES[c]).readContract({ address: REDES[c].usdc, abi: erc20Abi, functionName: 'balanceOf', args: [cuenta] })));
+    Promise.race([
+      cliente(REDES[c]).readContract({ address: REDES[c].usdc, abi: erc20Abi, functionName: 'balanceOf', args: [cuenta] }),
+      // Una red lenta no debe dejar a la persona viendo "conectando".
+      new Promise<never>((_, no) => { setTimeout(() => no(new Error('tarde')), 8000); }),
+    ])));
   return Object.fromEntries(claves.flatMap((c, i) => { const x = r[i]!; return x.status === 'fulfilled' ? [[c, x.value]] : []; }));
 }
 
@@ -61,6 +66,22 @@ export async function conectar(uuid: string): Promise<void> {
 export async function conectarCelular(alEnlace: (uri: string) => void): Promise<void> {
   const { conectarWc } = await import('./walletConnectEvm');
   const s = await conectarWc(alEnlace, () => { if (proveedor === s.provider) olvidar(); });
+  await adoptar(s);
+}
+
+let recuperando = false;
+/** Al volver de la billetera con la pagina recargada: retoma la conexion ya aprobada. */
+export async function recuperarCelular(): Promise<void> {
+  if (recuperando || conectada) return;
+  recuperando = true;
+  try {
+    const { recuperarWc } = await import('./walletConnectEvm');
+    const s = await recuperarWc(() => { if (s && proveedor === s.provider) olvidar(); });
+    if (s && !conectada) await adoptar(s);
+  } catch { /* se puede conectar otra vez */ } finally { recuperando = false; }
+}
+
+async function adoptar(s: SesionWc): Promise<void> {
   const [cuenta] = await s.provider.request({ method: 'eth_accounts' });
   const direccion = getAddress(cuenta!);
   // Todas, no solo las aprobadas: asi se le puede decir cual le falta activar.
