@@ -15,6 +15,8 @@ export interface Red {
   dominio: number;
   chainId: number;
   rpc: string;
+  /** Segundo RPC. publicnode contesta con error, y no "no esta", por un hash que no conoce. */
+  respaldo?: string;
   usdc: Address;
   gas: 'ETH' | 'AVAX' | 'POL';
   explorador: string;
@@ -78,7 +80,7 @@ const TABLAS: Record<RedStellar, Record<ClaveRed, Red>> = {
   PUBLIC: {
     base: {
       clave: 'base', nombre: 'Base', dominio: 6, chainId: 8453, gas: 'ETH', umbral: 1000, tramo: 10000n,
-      rpc: 'https://base-rpc.publicnode.com',
+      rpc: 'https://base-rpc.publicnode.com', respaldo: 'https://base.gateway.tenderly.co',
       usdc: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
       explorador: 'https://basescan.org',
     },
@@ -90,7 +92,7 @@ const TABLAS: Record<RedStellar, Record<ClaveRed, Red>> = {
     },
     polygon: {
       clave: 'polygon', nombre: 'Polygon', dominio: 7, chainId: 137, gas: 'POL', umbral: 2000, tramo: 10000n,
-      rpc: 'https://polygon-bor-rpc.publicnode.com',
+      rpc: 'https://polygon-bor-rpc.publicnode.com', respaldo: 'https://polygon.gateway.tenderly.co',
       usdc: '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
       explorador: 'https://polygonscan.com',
     },
@@ -101,8 +103,8 @@ const TABLAS: Record<RedStellar, Record<ClaveRed, Red>> = {
       explorador: 'https://snowtrace.io',
     },
     ethereum: {
-      clave: 'ethereum', nombre: 'Ethereum', dominio: 0, chainId: 1, gas: 'ETH', umbral: 1000, tramo: 10000n,
-      rpc: 'https://ethereum-rpc.publicnode.com',
+      clave: 'ethereum', nombre: 'Ethereum', dominio: 0, chainId: 1, gas: 'ETH', umbral: 1000, tramo: 1500n,
+      rpc: 'https://ethereum-rpc.publicnode.com', respaldo: 'https://mainnet.gateway.tenderly.co',
       usdc: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
       explorador: 'https://etherscan.io',
     },
@@ -149,7 +151,7 @@ export const STELLAR = LADOS[RED_ACTIVA];
 const env = (clave: string): string | undefined =>
   (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[`RPC_${clave.toUpperCase()}`];
 export const REDES = Object.fromEntries(
-  Object.values(TABLAS[RED_ACTIVA]).map((r) => [r.clave, { ...r, rpc: env(r.clave) ?? r.rpc }]),
+  Object.values(TABLAS[RED_ACTIVA]).map((r) => [r.clave, env(r.clave) ? { ...r, rpc: env(r.clave), respaldo: undefined } : r]),
 ) as Record<ClaveRed, Red>;
 
 export const redPorDominio = (dominio: number): Red | undefined =>

@@ -5,10 +5,17 @@ import { hexToBytes, type Hex } from 'viem';
 import { STELLAR } from './redes.js';
 
 const servidores = (process.env.RPC_STELLAR?.split(',') ?? STELLAR.rpcs).map((u) => new rpc.Server(u.trim()));
+/** Un servidor que acepta la conexion y no contesta cuenta como caido. */
+export async function conLimite<T>(p: Promise<T>, ms = 10_000): Promise<T> {
+  let reloj: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([p, new Promise<never>((_, no) => { reloj = setTimeout(() => no(new Error('Stellar no contesto a tiempo')), ms); })]);
+  } finally { clearTimeout(reloj); }
+}
 /** Pregunta al primero y, si falla (los publicos limitan las rafagas), al de respaldo. */
 async function pedir<T>(f: (s: rpc.Server) => Promise<T>): Promise<T> {
   let falla: unknown;
-  for (const s of servidores) try { return await f(s); } catch (e) { falla = e; }
+  for (const s of servidores) try { return await conLimite(f(s)); } catch (e) { falla = e; }
   throw falla;
 }
 const horizon = new Horizon.Server(STELLAR.horizon);
@@ -21,7 +28,7 @@ export class ErrorDestino extends Error {}
 
 /** Exige que la cuenta exista y pueda recibir `monto7` del USDC de Circle. */
 export async function revisarDestino(g: string, monto7: bigint): Promise<void> {
-  const cuenta = await horizon.loadAccount(g).catch((e) => {
+  const cuenta = await conLimite(horizon.loadAccount(g)).catch((e) => {
     if (e?.response?.status === 404) throw new ErrorDestino('La cuenta de Stellar no existe todavia');
     throw e;
   });
@@ -39,7 +46,7 @@ export async function saldoUsdc(g: string): Promise<string> {
 
 /** XLM que la cuenta puede gastar: su saldo menos la reserva. */
 export async function xlmLibre(g: string): Promise<number> {
-  const c = await horizon.loadAccount(g);
+  const c = await conLimite(horizon.loadAccount(g));
   const saldo = Number(c.balances.find((b) => b.asset_type === 'native')?.balance ?? 0);
   return saldo - 0.5 * (2 + c.subentry_count + c.num_sponsoring - c.num_sponsored);
 }

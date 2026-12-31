@@ -144,6 +144,14 @@ test('si la base falla al guardar la llegada, no se repite la entrega ni el avis
   assert.deepEqual([(s.datos.envios!.get(i) as Envio).stellarTx, (s.datos.envios!.get(i) as Envio).aviso], ['stellar', 'enviado']);
 });
 
+test('si el RPC da error por un hash, los demas se miran igual', async () => {
+  const s = await armar({ cadenas: { async recibo(_red, h) { if (h === tx(1)) throw new Error('403'); return h === tx(2) ? BUENO : null; } } });
+  await s.alta(1, 1); await s.m.vuelta();
+  assert.equal(s.estado(1).estado, 'esperando');
+  await s.alta(1, 2); s.pasar(60_000); await s.m.vuelta();
+  assert.equal(s.entregas.length, 1);
+});
+
 test('un reintento de un dia despues se revisa enseguida', async () => {
   const s = await armar();
   await s.alta(1, 1);

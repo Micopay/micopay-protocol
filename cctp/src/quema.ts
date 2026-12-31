@@ -1,5 +1,5 @@
 import {
-  createPublicClient, defineChain, encodeEventTopics, erc20Abi, http, numberToHex, pad, parseAbi, parseEventLogs,
+  createPublicClient, defineChain, encodeEventTopics, erc20Abi, fallback, http, numberToHex, pad, parseAbi, parseEventLogs,
   type Address, type Hash, type Hex, type Log, type PublicClient, type WalletClient,
 } from 'viem';
 import { DOMINIO_STELLAR, EN_MAINNET, STELLAR, TOKEN_MESSENGER, type Red } from './redes.js';
@@ -24,8 +24,12 @@ export const cadena = (red: Red) => defineChain({
   blockExplorers: { default: { name: red.nombre, url: red.explorador } },
 });
 
-export const cliente = (red: Red): PublicClient =>
-  createPublicClient({ chain: cadena(red), transport: http(red.rpc, { timeout: 10_000, retryCount: 2 }) }) as PublicClient;
+export const cliente = (red: Red): PublicClient => createPublicClient({
+  chain: cadena(red),
+  transport: red.respaldo
+    ? fallback([red.rpc, red.respaldo].map((u) => http(u, { timeout: 10_000, retryCount: 0 })), { retryCount: 1 })
+    : http(red.rpc, { timeout: 10_000, retryCount: 2 }),
+}) as PublicClient;
 
 const BPS = 10_000_000n; // bps con 3 decimales
 const techo = (a: bigint, b: bigint) => (a + b - 1n) / b;
@@ -58,8 +62,13 @@ export function argsQuema(red: Red, e: Envio) {
   return [e.amount, DOMINIO_STELLAR, forwarder, red.usdc, forwarder, e.maxFee, red.umbral, armarHook(e.destino, e.id)] as const;
 }
 
-/** Gas de permiso y envio juntos, redondeado hacia abajo: es para avisar a tiempo, no para cobrar. */
-const GAS_DOS_FIRMAS = 200_000n;
+/**
+ * Gas que hace falta, con margen: medido en mainnet, permiso y quema gastan ~270 000
+ * en Polygon y hasta ~196 000 en las demas. Quedarse corto es pagar el permiso y no
+ * poder enviar.
+ */
+const gasDe = (red: Red, conPermiso: boolean) =>
+  red.clave === 'polygon' ? (conPermiso ? 330_000n : 260_000n) : conPermiso ? 240_000n : 170_000n;
 
 /** El RPC es de esa red y Circle tiene ahi la ruta a Stellar. */
 export async function revisarRuta(red: Red, pub = cliente(red)): Promise<void> {
@@ -72,7 +81,7 @@ export async function revisarRuta(red: Red, pub = cliente(red)): Promise<void> {
 }
 
 /** Todo lo que se puede comprobar antes de pedir una firma en la red de origen. */
-export async function revisarOrigen(red: Red, cuenta: Address, amount: bigint, pub = cliente(red)): Promise<void> {
+export async function revisarOrigen(red: Red, cuenta: Address, amount: bigint, pub = cliente(red), conPermiso = true): Promise<void> {
   const [, saldo, gas, precio] = await Promise.all([
     revisarRuta(red, pub),
     pub.readContract({ address: red.usdc, abi: erc20Abi, functionName: 'balanceOf', args: [cuenta] }),
@@ -80,7 +89,7 @@ export async function revisarOrigen(red: Red, cuenta: Address, amount: bigint, p
     pub.getGasPrice(),
   ]);
   if (saldo < amount) throw new ErrorEnvio('sin-usdc', `Falta USDC en ${red.nombre}: hay ${Number(saldo) / 1e6}`);
-  if (gas < precio * GAS_DOS_FIRMAS) throw new ErrorEnvio('sin-gas', `Falta ${red.gas} en ${red.nombre} para el envio`);
+  if (gas < precio * gasDe(red, conPermiso)) throw new ErrorEnvio('sin-gas', `Falta ${red.gas} en ${red.nombre} para el envio`);
 }
 
 /** Sin hash: se va a pedir esa firma. Con hash: ya se envio. Sirve para guardar el avance antes de cada firma. */
@@ -106,10 +115,11 @@ export async function quemar(red: Red, wallet: WalletClient, e: Envio, avisar: A
     const previa = await buscarQuema(red, account.address, e.destino, e.id, reintento.desdeBloque);
     if (previa) return previa;
   }
-  await revisarOrigen(red, account.address, e.amount, pub);
   const permiso = await pub.readContract({ address: red.usdc, abi: erc20Abi, functionName: 'allowance', args: [account.address, TOKEN_MESSENGER] });
+  const pedirPermiso = reintento ? permiso !== e.amount : permiso < e.amount;
+  await revisarOrigen(red, account.address, e.amount, pub, pedirPermiso);
   const chain = cadena(red);
-  if (reintento ? permiso !== e.amount : permiso < e.amount) {
+  if (pedirPermiso) {
     avisar('permiso');
     const h = await wallet.writeContract({ account, chain, address: red.usdc, abi: erc20Abi, functionName: 'approve', args: [TOKEN_MESSENGER, e.amount] });
     avisar('permiso', h);

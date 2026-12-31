@@ -138,8 +138,10 @@ export async function crearMotor(almacen: Almacen, cadenas: Cadenas, cfg: Config
     const faltan: Hash[] = [];
     const buenos: { tx: Hash; x: Recibo }[] = [];
     let motivo = 'no-corresponde';
+    let error: unknown;
     for (const tx of hashes) {
-      const x = await cadenas.recibo(e.red, tx, e.destino, idDe(e));
+      // Un error por un hash no tapa a los demas: el primero pudo no existir nunca (transaccion acelerada).
+      const x = await cadenas.recibo(e.red, tx, e.destino, idDe(e)).catch((y: unknown) => { error = y; return null; });
       if (!x) faltan.push(tx);
       else if (!x.exito) motivo = 'revertida';
       else if (buena(x)) buenos.push({ tx, x });
@@ -154,6 +156,7 @@ export async function crearMotor(almacen: Almacen, cadenas: Cadenas, cfg: Config
       for (const tx of faltan) await anotarOtra(e.red, e.destino, idDe(e), tx, null);
       return;
     }
+    if (error) throw error;
     if (!faltan.length) return cambiar(e, 'fallo', { detalle: motivo });
     // Nunca es final: se mira cada vez mas espaciado.
     const edad = ahora() - (e.visto ?? e.creado);

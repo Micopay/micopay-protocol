@@ -30,7 +30,8 @@ function enArchivos(dir: string): Almacen {
 
 /** Tabla en `sql/cctp_registros.sql`; la crea quien administra la base, no este proceso. */
 function enPostgres(url: string): Almacen {
-  const pool = new pg.Pool({ connectionString: url, max: 2 });
+  // Con limites: una conexion que se queda muda detendria la cola entera.
+  const pool = new pg.Pool({ connectionString: url, max: 2, connectionTimeoutMillis: 10_000, query_timeout: 10_000, keepAlive: true });
   pool.on('error', (e) => console.error(`base: ${e.message}`));
   return {
     async cargar<T extends { id: string }>(tipo: string) {
