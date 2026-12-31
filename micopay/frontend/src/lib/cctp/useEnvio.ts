@@ -11,6 +11,7 @@ import { corta, tengo6 } from '../../components/otraRed/formato';
 
 /** Despues de esto una firma pedida y sin rastro en la cadena se da por no hecha. */
 const SIN_RASTRO_MS = 10 * 60_000;
+const OTRA_BUSQUEDA_MS = 10_000;
 
 /**
  * Un solo envio a la vez en todas las pestanas: dos firmando a la vez podrian pagar
@@ -72,7 +73,15 @@ export function useEnvio<T extends EnvioGuardado>(almacen: Almacen<T>) {
     } catch { /* sin red: se puede volver a intentar */ } finally { setBuscando(false); }
   }, [almacen]);
   const porRevisar = guardado?.paso === 'firmando' && firma === null;
-  useEffect(() => { if (porRevisar) void buscar(); }, [porRevisar, buscar]);
+  // Se repite sola: la quema puede minarse con la pagina ya abierta, y sin su hash nadie la entrega.
+  useEffect(() => {
+    if (!porRevisar) return;
+    let vivo = true;
+    let espera: ReturnType<typeof setTimeout>;
+    const seguir = async () => { await buscar(); if (vivo) espera = setTimeout(seguir, OTRA_BUSQUEDA_MS); };
+    void seguir();
+    return () => { vivo = false; clearTimeout(espera); };
+  }, [porRevisar, buscar]);
 
   /** Todo lo que el servicio puede rechazar se pregunta antes de firmar. null = adelante. */
   const impedimento = async (red: ClaveRed, destino: string, neto: bigint): Promise<string | null> => {

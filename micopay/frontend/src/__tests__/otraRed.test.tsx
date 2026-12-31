@@ -136,7 +136,7 @@ describe('hoja de traer USDC', () => {
   async function abrir(o: { quemar?: ReturnType<typeof vi.fn>; cuenta?: object; abiertas?: object[]; buscar?: string | null; condiciones?: object; envio?: object } = {}) {
     encender();
     const quemar = o.quemar ?? vi.fn();
-    const buscarQuema = vi.fn(async () => o.buscar ?? null);
+    const buscarQuema = vi.fn(async (): Promise<string | null> => o.buscar ?? null);
     vi.doMock('../services/api', () => ({ getEscrowAssetRate: async () => ({ rate: 18 }), getActiveTrades: async () => o.abiertas ?? [] }));
     vi.doMock('../services/payment', () => ({ ensureTrustline: vi.fn() }));
     vi.doMock('../lib/cctp/cuentaStellar', async (real) => ({ ...(await real<object>()), leerCuenta: async () => o.cuenta ?? cuenta }));
@@ -186,6 +186,19 @@ describe('hoja de traer USDC', () => {
     expect(await screen.findByText('Estamos revisando tu envío. No lo envíes otra vez.')).toBeInTheDocument();
     await waitFor(() => expect(buscarQuema).toHaveBeenCalled());
     expect(screen.queryByRole('button', { name: /Aprobar|Empezar/ })).toBeNull();
+  });
+
+  it('si la quema se mina con la pagina abierta, la encuentra sola', async () => {
+    const { pintar, intencion, buscarQuema } = await abrir();
+    intencion.retiroPendiente.guardar({ ...base, paso: 'firmando', creado: Date.now() });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      pintar();
+      await vi.waitFor(() => expect(buscarQuema).toHaveBeenCalledTimes(1));
+      buscarQuema.mockResolvedValue(TX);
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(intencion.retiroPendiente.leer()).toMatchObject({ paso: 'enviado', tx: TX });
+    } finally { vi.useRealTimers(); }
   });
 
   it('recupera el hash perdido buscandolo en la cadena', async () => {

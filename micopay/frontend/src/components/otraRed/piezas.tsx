@@ -177,7 +177,7 @@ export function EnCamino({ i, envio, texto, llegada, salir, e, accion, onDescart
   return (
     <div className="space-y-4" data-testid="en-camino">
       <p className="num font-headline text-3xl font-bold">{tengo6(BigInt(i.amount))} USDC</p>
-      <p role="status">{!llego && ahora - i.creado > DEMORA_MS ? t('otraRed.delayed') : texto}</p>
+      <p role="status">{!llego && ahora - (i.intento ?? i.creado) > DEMORA_MS ? t('otraRed.delayed') : texto}</p>
       <ol className="divide-y-2 divide-tinta rounded-sm border-2 border-tinta bg-papel">
         {etapas.map((x) => (
           <li key={x.texto} className={`flex min-h-12 items-center gap-3 px-3 ${x.lista ? 'font-bold' : 'text-gris'}`}>
