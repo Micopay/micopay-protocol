@@ -118,7 +118,7 @@ To cash out, open "Convertir a efectivo", choose "USDC desde otra red" and conne
 ## What is simulated or missing
 
 - **The cash and the agent are simulated.** In the demo the agent is a script and its identity is approved by hand in the local database. Its on-chain transactions are real.
-- **Mainnet is limited.** The code supports both networks, one service per network. On mainnet the service starts only with an explicit list of destination accounts, the app asks for at most 100 USDC per transfer (a burn that already happened is always delivered), and it stays off in the app until its first real transfers are verified. The mainnet escrow and USDC did not change.
+- **Mainnet is limited.** The code supports both networks, one service per network. On mainnet the service starts only with an explicit list of destination accounts, the app asks for at most 100 USDC per transfer (a burn that already happened is always delivered), and only those accounts see the option in the app. Its first real transfers are still being verified. The mainnet escrow and USDC did not change.
 - **A payment link needs a session.** The server takes the name and the account from it, not from the request. A username is not proof of identity, so the page also shows the account, and it stops if the link was changed.
 - **WalletConnect was tried on one phone, with MetaMask on Base Sepolia.** Other wallets and networks have not been tried that way.
 - **Before opening mainnet to everyone:** a server-side reservation before signing, daily limits per destination, links that expire, automatic alerts, and an external audit.
