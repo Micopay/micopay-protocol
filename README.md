@@ -29,6 +29,16 @@ need pesos in hand, without an exchange or a bank account.
 **MicoPay never holds the money.** The destination account travels inside the
 message Circle signs. Our service pays the Stellar fee and cannot redirect funds.
 
+### Two ways to get pesos
+
+| | How it works | Status |
+|---|---|---|
+| **Cash, with the MicoPay network** | Lock your USDC in the Soroban escrow and collect cash from a nearby agent | Live on mainnet |
+| **Bank transfer (SPEI), through Etherfuse** | Withdraw from Stellar to a Mexican bank account | Tested in Etherfuse's sandbox, **not live yet** |
+
+Cash works without a bank account; SPEI will serve people who prefer one. The
+SPEI integration existed before this hackathon.
+
 ### Real money, on mainnet
 
 Two payments of 1 USDC from Base to Stellar, made on December 31, 2026 through
@@ -250,8 +260,11 @@ is enabled in every APK or ready for unrestricted mainnet use.
 - **Stellar Testnet:** used for app testing. Testnet assets are not real funds.
   A Testnet APK can still connect to the shared backend and identity providers;
   this network setting does not isolate every service.
-- **SPEI / Etherfuse:** requires the appropriate build flags, backend credentials,
-  provider onboarding, KYC, and environment configuration.
+- **SPEI / Etherfuse:** tested, not live yet. It is connected only to Etherfuse's
+  sandbox, so no real pesos move. A CETES-to-MXN withdrawal was completed there
+  with scripts on December 5, 2026, not from the published app. Going live
+  requires the appropriate build flags, backend credentials, provider onboarding,
+  KYC, and environment configuration.
 - **CETES:** exploration and integration code exists, but trading is gated.
   The backend's CETES purchase endpoint is disabled outside Testnet/mock mode.
 - **Blend:** supply and borrow flows are simulated and intended for internal testing.
