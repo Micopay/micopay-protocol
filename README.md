@@ -161,7 +161,7 @@ build its [administration console](https://github.com/Micopay/micopay-admin). Th
 team uses it to follow operations, review cash agents, and compare our records
 with what the escrow contract says on Stellar. It cannot move users' funds.
 
-The console was built before and separately from the Full Orbit work.
+The console is separate from the Full Orbit work and is not part of this entry.
 
 > The rest of this README describes MicoPay as a whole and was written earlier.
 > Where it calls the USDC integration "testnet" or "off by default", this section
