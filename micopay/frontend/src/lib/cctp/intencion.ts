@@ -26,6 +26,8 @@ export interface EnvioGuardado {
   desdeBloque: string;
   tx?: Hash;
   creado: number;
+  /** Cuando se pidio la ultima firma, si hubo reintento. */
+  intento?: number;
 }
 
 /** El retiro que espera USDC: lleva el estado de la ruta /confirm para retomarlo. */

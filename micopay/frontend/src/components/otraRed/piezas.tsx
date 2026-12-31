@@ -5,7 +5,7 @@ import { REDES, type ClaveRed } from '../../lib/cctp/redes';
 import type { EnvioGuardado } from '../../lib/cctp/intencion';
 import type { EnvioServicio } from '../../lib/cctp/servicio';
 import type { useEnvio, useMonto } from '../../lib/cctp/useEnvio';
-import { desconectar, redQueAlcanza } from '../../lib/cctp/billeteraEvm';
+import { desconectar, redQueAlcanza, useConectada } from '../../lib/cctp/billeteraEvm';
 import ActivarRed from './ActivarRed';
 import ConectarBilletera from './ConectarBilletera';
 import { Aviso } from './piezas-base';
@@ -15,12 +15,31 @@ import { comision6, corta, pago6, tengo6 } from './formato';
 /* Lo que comparten el retiro y la pagina de pago. */
 
 const DEMORA_MS = 2 * 60_000;
+/** Para entonces una firma pendiente ya no deberia entrar. */
+const DESCARTAR_MS = 60 * 60_000;
 
 function Fila({ nombre, children }: { nombre: string; children: ReactNode }) {
   return (
     <div className="flex justify-between gap-4 text-sm">
       <dt className="text-gris">{nombre}</dt>
       <dd className="num text-right font-bold">{children}</dd>
+    </div>
+  );
+}
+
+/** Lo que hay que aprobar ahora mismo en la billetera. */
+export function Firmando({ firma }: { firma: ReturnType<typeof useEnvio>['firma'] }) {
+  const { t } = useTranslation();
+  const conectada = useConectada();
+  if (!conectada) return null;
+  return (
+    <div className="space-y-4">
+      <p role="status" className="rounded-sm border-2 border-tinta bg-verde-suave p-4 font-bold">
+        {t(firma === 'permiso' ? 'otraRed.step1' : firma === 'quema' ? 'otraRed.step2' : 'otraRed.preparing', { wallet: conectada.nombre })}
+      </p>
+      {conectada.app && firma !== 'preparando' && esCelular() ? (
+        <a href={conectada.app} className="flex min-h-12 items-center justify-center rounded-sm border-2 border-tinta bg-papel px-4 text-base font-bold">{t('otraRed.openNamed', { wallet: conectada.nombre })}</a>
+      ) : null}
     </div>
   );
 }
@@ -33,18 +52,7 @@ export function Aprobar({ neto6, llegaA, nota, monto: m, envio, onEnviar }: {
   const { t } = useTranslation();
   const { conectada, red, setRed, monto } = m;
   if (!conectada) return <ConectarBilletera />;
-  if (envio.firma) {
-    return (
-      <div className="space-y-4">
-        <p role="status" className="rounded-sm border-2 border-tinta bg-verde-suave p-4 font-bold">
-          {t(envio.firma === 'permiso' ? 'otraRed.step1' : envio.firma === 'quema' ? 'otraRed.step2' : 'otraRed.preparing', { wallet: conectada.nombre })}
-        </p>
-        {conectada.app && envio.firma !== 'preparando' && esCelular() ? (
-          <a href={conectada.app} className="flex min-h-12 items-center justify-center rounded-sm border-2 border-tinta bg-papel px-4 text-base font-bold">{t('otraRed.openNamed', { wallet: conectada.nombre })}</a>
-        ) : null}
-      </div>
-    );
-  }
+  if (envio.firma) return <Firmando firma={envio.firma} />;
   // Tiene el USDC, pero la billetera no compartio esa red.
   const porActivar = red === null ? redQueAlcanza(conectada.saldos, neto6) : null;
   return (
@@ -95,21 +103,42 @@ export function Aprobar({ neto6, llegaA, nota, monto: m, envio, onEnviar }: {
   );
 }
 
-export function PorRevisar({ e }: { e: Pick<ReturnType<typeof useEnvio>, 'sinRastro' | 'buscando' | 'buscar' | 'reiniciar'> }) {
+type Reintento = Pick<ReturnType<typeof useEnvio>, 'reintentar'> & { antes?: () => Promise<string | null> };
+
+/** Volver a pedir el mismo envio, desde la misma billetera. */
+function Reintentar({ i, e }: { i: EnvioGuardado; e: Reintento }) {
+  const { t } = useTranslation();
+  const conectada = useConectada();
+  return (
+    <div className="space-y-4">
+      <p>{t('otraRed.retryText', { network: REDES[i.red].nombre, units: tengo6(BigInt(i.amount)) })}</p>
+      <ConectarBilletera mostrarSaldo={false} />
+      {conectada ? <Button type="button" block onClick={() => void e.reintentar(e.antes)}>{t('otraRed.retrySend')}</Button> : null}
+    </div>
+  );
+}
+
+/** Se pidio la firma y no hay rastro. `onDescartar`: solo en envios a la cuenta propia. */
+export function PorRevisar({ i, e, onDescartar }: {
+  i: EnvioGuardado; e: Pick<ReturnType<typeof useEnvio>, 'sinRastro' | 'buscando' | 'buscar'> & Reintento; onDescartar?: () => void;
+}) {
   const { t } = useTranslation();
   return (
     <div className="space-y-4">
       <p role="status">{t(e.sinRastro ? 'otraRed.notFound' : 'otraRed.reviewing')}</p>
       <Button type="button" variant="ghost" block disabled={e.buscando} onClick={() => void e.buscar()}>{t(e.buscando ? 'otraRed.checking' : 'otraRed.reviewAgain')}</Button>
-      {e.sinRastro ? <Button type="button" block onClick={e.reiniciar}>{t('otraRed.startOver')}</Button> : null}
+      {e.sinRastro ? <Reintentar i={i} e={e} /> : null}
+      {e.sinRastro && onDescartar && Date.now() - i.creado > DESCARTAR_MS ? (
+        <Button type="button" variant="ghost" block onClick={onDescartar}>{t('otraRed.discard')}</Button>
+      ) : null}
     </div>
   );
 }
 
 /** El envio ya salio: por donde va, cuanto suele tardar y el enlace para verlo. */
-export function EnCamino({ i, envio, texto, llegada, salir, onReiniciar, accion }: {
+export function EnCamino({ i, envio, texto, llegada, salir, e, accion }: {
   i: EnvioGuardado; envio: EnvioServicio | null; texto: string; llegada: string; salir: string;
-  onReiniciar: () => void; accion?: ReactNode;
+  e: Reintento; accion?: ReactNode;
 }) {
   const { t } = useTranslation();
   const [ahora, setAhora] = useState(Date.now());
@@ -121,12 +150,13 @@ export function EnCamino({ i, envio, texto, llegada, salir, onReiniciar, accion 
       {t('otraRed.seeTx')}<span aria-hidden="true" className="material-symbols-outlined text-base">open_in_new</span>
     </a>
   );
-  if (estado === 'fallo') {
-    const revertida = envio?.detalle === 'revertida';
+  // Fallo, o lleva mucho sin aparecer en su red: el mismo envio se puede pedir otra vez.
+  if (i.paso !== 'llego' && (estado === 'fallo' || (estado === 'esperando' && envio?.detalle === 'sin-recibo'))) {
     return (
       <div className="space-y-4">
-        <p role="alert">{revertida ? t('otraRed.errFailed', { network: r.nombre }) : t('otraRed.reviewing')}</p>
-        {revertida ? <Button type="button" block onClick={onReiniciar}>{t('otraRed.startOver')}</Button> : verEnvio}
+        <p role="alert">{envio?.detalle === 'revertida' ? t('otraRed.errFailed', { network: r.nombre }) : t('otraRed.notFound')}</p>
+        {verEnvio}
+        <Reintentar i={i} e={e} />
       </div>
     );
   }
@@ -142,10 +172,10 @@ export function EnCamino({ i, envio, texto, llegada, salir, onReiniciar, accion 
       <p className="num font-headline text-3xl font-bold">{tengo6(BigInt(i.amount))} USDC</p>
       <p role="status">{!llego && ahora - i.creado > DEMORA_MS ? t('otraRed.delayed') : texto}</p>
       <ol className="divide-y-2 divide-tinta rounded-sm border-2 border-tinta bg-papel">
-        {etapas.map((e) => (
-          <li key={e.texto} className={`flex min-h-12 items-center gap-3 px-3 ${e.lista ? 'font-bold' : 'text-gris'}`}>
-            <span aria-hidden="true" className="material-symbols-outlined text-verde">{e.lista ? 'check_circle' : 'hourglass_top'}</span>
-            {e.texto}
+        {etapas.map((x) => (
+          <li key={x.texto} className={`flex min-h-12 items-center gap-3 px-3 ${x.lista ? 'font-bold' : 'text-gris'}`}>
+            <span aria-hidden="true" className="material-symbols-outlined text-verde">{x.lista ? 'check_circle' : 'hourglass_top'}</span>
+            {x.texto}
           </li>
         ))}
       </ol>

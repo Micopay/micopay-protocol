@@ -4,13 +4,13 @@ import { QRCodeSVG } from 'qrcode.react';
 import { AmountField, Button } from '../ui';
 import { leerCuenta, type CuentaStellar } from '../../lib/cctp/cuentaStellar';
 import { aNeto6, armarEnlace, recordarCobro, ultimoCobro } from '../../lib/cctp/enlace';
-import { consultarCobro, registrarCobro, type Cobro, type CobroServicio } from '../../lib/cctp/servicio';
+import { ErrorServicio, consultarCobro, crearCobro, type Cobro, type CobroServicio } from '../../lib/cctp/servicio';
 import { ensureTrustline } from '../../services/payment';
 import { Aviso } from './piezas-base';
 import { tengo6, tengo7 } from './formato';
 
 /** Recibir · "Desde otra red": crear un enlace, compartirlo y ver cuando llega. */
-export default function EnlacePago({ cuenta, usuario, onConvertir }: { cuenta: string; usuario: string; onConvertir: () => void }) {
+export default function EnlacePago({ cuenta, token, onConvertir }: { cuenta: string; token: string; onConvertir: () => void }) {
   const { t } = useTranslation();
   const [estado, setEstado] = useState<CuentaStellar | null>(null);
   const [monto, setMonto] = useState('');
@@ -38,7 +38,8 @@ export default function EnlacePago({ cuenta, usuario, onConvertir }: { cuenta: s
   const hacer = async (f: () => Promise<void>) => {
     setOcupada(true);
     setError(null);
-    try { await f(); } catch (e) { setError(e instanceof Error && e.name === 'PaymentError' ? e.message : t('otraRed.errLink')); } finally { setOcupada(false); }
+    try { await f(); } catch (e) { setError(e instanceof Error && e.name === 'PaymentError' ? e.message
+      : t(e instanceof ErrorServicio && e.codigo === 'sobre-tope' ? 'otraRed.errLinkLimit' : e instanceof ErrorServicio && e.status === 403 ? 'otraRed.errNotOpen' : 'otraRed.errLink')); } finally { setOcupada(false); }
   };
 
   if (!estado) return error ? <Aviso>{error}</Aviso> : <p role="status">{t('otraRed.loading')}</p>;
@@ -96,9 +97,10 @@ export default function EnlacePago({ cuenta, usuario, onConvertir }: { cuenta: s
       <AmountField id="monto-enlace" divisa="USDC" etiqueta={t('otraRed.linkAmount')} value={monto} onChange={(e) => setMonto(e.target.value)}
         error={monto !== '' && neto6 === null ? t('otraRed.linkAmountError') : undefined} />
       <Button type="button" block disabled={ocupada || neto6 === null} onClick={() => void hacer(async () => {
-        const azar = crypto.getRandomValues(new Uint8Array(16));
-        const c: Cobro = { id: `0x${[...azar].map((b) => b.toString(16).padStart(2, '0')).join('')}`, destino: cuenta, neto6: neto6!.toString(), usuario };
-        await registrarCobro(c);
+        // El enlace se arma con lo que quedo guardado, y tiene que ser para esta cuenta.
+        const s = await crearCobro(neto6!.toString(), token);
+        if (!s || s.destino !== cuenta || s.neto6 !== neto6!.toString()) throw new Error('El servicio guardo otra cosa');
+        const c: Cobro = { id: s.id, destino: s.destino, neto6: s.neto6, usuario: s.usuario };
         recordarCobro(c);
         setCobro(c);
       })}>

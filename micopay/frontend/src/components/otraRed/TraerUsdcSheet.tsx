@@ -9,7 +9,7 @@ import { useEnvio, useMonto } from '../../lib/cctp/useEnvio';
 import { useSeguimiento } from '../../lib/cctp/useSeguimiento';
 import { ensureTrustline } from '../../services/payment';
 import { getActiveTrades, getEscrowAssetRate } from '../../services/api';
-import { Aprobar, EnCamino, PorRevisar } from './piezas';
+import { Aprobar, EnCamino, Firmando, PorRevisar } from './piezas';
 import { Aviso } from './piezas-base';
 import { corta, pago7, tengo7 } from './formato';
 
@@ -131,6 +131,7 @@ export default function TraerUsdcSheet(p: TraerUsdcSheetProps) {
   };
 
   const contenido = () => {
+    if (envio.reintentando) return <Firmando firma={envio.firma} />;
     if (intencion?.paso === 'enviado') {
       return (
         <EnCamino
@@ -139,12 +140,13 @@ export default function TraerUsdcSheet(p: TraerUsdcSheetProps) {
           texto={t('otraRed.onTheWayText', { network: REDES[intencion.red].nombre })}
           llegada={t('otraRed.stageArrived')}
           salir={t('otraRed.canLeave')}
-          onReiniciar={envio.reiniciar}
+          e={envio}
           accion={<><p role="alert">{t('otraRed.needsAction')}</p>{botonActivar}</>}
         />
       );
     }
-    if (envio.porRevisar) return <PorRevisar e={envio} />;
+    // Va a la cuenta propia: descartarlo no le paga dos veces a nadie.
+    if (envio.porRevisar && intencion) return <PorRevisar i={intencion} e={envio} onDescartar={envio.reiniciar} />;
     if (!revision) return envio.error ? <Button type="button" block onClick={() => void revisar()}>{t('otraRed.retry')}</Button> : <p role="status">{t('otraRed.loading')}</p>;
     return llego ? bloquear(revision) : preparar(revision);
   };

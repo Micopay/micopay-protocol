@@ -18,7 +18,7 @@ export function useSeguimiento<T extends EnvioGuardado>(i: T | null, almacen: Al
         if (!actual?.tx || actual.id !== id) return;
         // Registrar es repetible: tambien avisa al servicio si la billetera cambio el hash.
         const previo = await consultarEnvio(id);
-        const e = previo && previo.estado !== 'esperando' ? previo : await registrarEnvio({ ...actual, tx: actual.tx });
+        const e = previo && previo.estado !== 'esperando' && previo.estado !== 'fallo' ? previo : await registrarEnvio({ ...actual, tx: actual.tx });
         if (!vivo) return;
         setEnvio(e);
         if (e?.estado === 'llego') { almacen.guardar({ ...actual, paso: 'llego' }); return; }

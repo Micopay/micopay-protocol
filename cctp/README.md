@@ -7,7 +7,7 @@ This adds a way in: **USDC on Base, Ethereum, Avalanche, Arbitrum or Polygon arr
 - **Cash out:** in the cash-out screen, choose "USDC from another network", connect the wallet that holds it, and lock it for the agent when it arrives.
 - **Payment link:** in Receive, create a link. Whoever pays uses USDC from the network they prefer and needs no MicoPay account. The money stays in your account; turning it into cash is a later choice.
 
-Built for Stellar Hacks: Full Orbit. **Testnet only.**
+Built for Stellar Hacks: Full Orbit. **Tested on testnet.**
 
 **Who it is for:** people in Mexico who are paid in USDC on an EVM network and need pesos in hand, without an exchange or a bank account.
 
@@ -117,9 +117,9 @@ To cash out, open "Convertir a efectivo", choose "USDC desde otra red" and conne
 ## What is simulated or missing
 
 - **The cash and the agent are simulated.** In the demo the agent is a script and its identity is approved by hand in the local database. Its on-chain transactions are real.
-- **Testnet only.** The app lets you switch networks; these options exist only on testnet. Mainnet does not show them, and its escrow and USDC did not change.
-- **The name in a payment link is not verified.** Creating one does not require signing in yet, so someone could use another person's name with their own account. The page shows the account next to the name, and stops if the link was changed after it was created. This has to be closed before mainnet.
+- **Mainnet is limited.** The code supports both networks, one service per network. On mainnet it only delivers to an allow-list of accounts and up to 100 USDC per transfer, and it stays off in the app until its first real transfers are verified. The mainnet escrow and USDC did not change.
+- **A payment link needs a session.** The server takes the name and the account from it, not from the request. A username is not proof of identity, so the page also shows the account, and it stops if the link was changed.
 - **WalletConnect was tried on one phone, with MetaMask on Base Sepolia.** Other wallets and networks have not been tried that way.
-- **Before mainnet:** check limits with the server before moving money, require a session to create payment links, and an audit.
+- **Before opening mainnet to everyone:** a server-side reservation before signing, daily limits per destination, links that expire, automatic alerts, and an external audit.
 
 Starting point: the EVM to Stellar example in Circle's [CCTP documentation](https://developers.circle.com/cctp).

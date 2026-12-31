@@ -1,5 +1,5 @@
 import type { Hex } from 'viem';
-import { networkScopedKey } from '../../network/profile';
+import { IS_PUBLIC, networkScopedKey } from '../../network/profile';
 import type { Cobro } from './servicio';
 
 /**
@@ -10,12 +10,14 @@ import type { Cobro } from './servicio';
 export function armarEnlace(c: Cobro): string {
   const base = (import.meta.env.VITE_PAYMENT_LINK_BASE as string | undefined)?.replace(/\/$/, '')
     ?? `${window.location.origin}${window.location.pathname.replace(/\/$/, '')}`;
-  return `${base}/#/pagar?${new URLSearchParams({ id: c.id, a: c.destino, m: c.neto6, de: c.usuario })}`;
+  return `${base}/#/pagar?${new URLSearchParams({ id: c.id, a: c.destino, m: c.neto6, de: c.usuario, ...(IS_PUBLIC ? { n: 'public' } : {}) })}`;
 }
 
 export function leerEnlace(q: URLSearchParams): Cobro | null {
   const [id, destino, neto6, usuario] = ['id', 'a', 'm', 'de'].map((k) => q.get(k) ?? '') as [string, string, string, string];
   const ok = /^0x[0-9a-f]{32}$/.test(id) && /^G[A-Z2-7]{55}$/.test(destino) && /^\d{1,12}$/.test(neto6) && /^\w{1,40}$/.test(usuario);
+  // Un enlace de una red nunca se lee en la otra.
+  if ((q.get('n') ?? '') !== (IS_PUBLIC ? 'public' : '')) return null;
   return ok ? { id: id as Hex, destino, neto6, usuario } : null;
 }
 

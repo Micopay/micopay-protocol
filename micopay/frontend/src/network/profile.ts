@@ -25,6 +25,8 @@ export type RowNetwork = 'public' | 'testnet';
 export interface NetworkProfile {
   network: StellarNetwork;
   apiUrl: string;
+  /** Servicio de envios desde otras redes, detras del mismo backend. */
+  cctpUrl: string;
   horizonUrl: string;
   sorobanRpcUrl: string;
   passphrase: string;
@@ -56,14 +58,18 @@ export function defaultNetwork(): StellarNetwork {
 }
 
 /**
- * La pagina publica de pago (`/#/pagar`) solo existe en testnet. Quien la abre
- * no tiene la app ni eligio red: se fija aqui, sin guardarla como su eleccion.
+ * La pagina publica de pago (`/#/pagar`). Quien la abre no tiene la app ni eligio
+ * red: la dice el enlace, sin guardarla como su eleccion.
  */
 export const enPaginaDePago = (): boolean =>
   typeof window !== 'undefined' && /^#\/pagar(\?|$)/.test(window.location.hash);
 
+/** Los enlaces de mainnet llevan `n=public`. Sin eso son de testnet, como los primeros. */
+export const redDelEnlace = (): StellarNetwork =>
+  /[?&]n=public(&|$)/.test(window.location.hash) ? 'PUBLIC' : 'TESTNET';
+
 export function readSelectedNetwork(): StellarNetwork {
-  if (enPaginaDePago()) return 'TESTNET';
+  if (enPaginaDePago()) return redDelEnlace();
   try {
     return parseNetwork(localStorage.getItem(NETWORK_STORAGE_KEY)) ?? defaultNetwork();
   } catch {
@@ -77,6 +83,8 @@ export function profileFor(network: StellarNetwork): NetworkProfile {
   // Solo en desarrollo: el backend local. Un build de produccion nunca lo lee.
   const devApi = import.meta.env.DEV ? (import.meta.env.VITE_API_URL as string | undefined) : undefined;
   if (devApi) profile.apiUrl = devApi;
+  const devCctp = import.meta.env.DEV ? (import.meta.env.VITE_CCTP_SERVICE_URL as string | undefined) : undefined;
+  if (devCctp) profile.cctpUrl = devCctp.replace(/\/$/, '');
   // Igual, solo en desarrollo y nunca en mainnet: ensayar con otro USDC de testnet
   // (el de Circle, que es el que llega de otras redes).
   const devUsdc = import.meta.env.DEV && network === 'TESTNET' ? (import.meta.env.VITE_DEV_USDC_ISSUER as string | undefined) : undefined;
