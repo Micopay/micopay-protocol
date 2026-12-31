@@ -36,7 +36,7 @@ interface Cruce { red: ClaveRed; origenTx: Hash; stellarTx: string | null; desti
 
 async function verificarCruce(e: Cruce) {
   const red = REDES[e.red];
-  console.log(`\n${red.nombre} -> Stellar\n  ${red.explorador}/tx/${e.origenTx}\n  https://stellar.expert/explorer/testnet/tx/${e.stellarTx}`);
+  console.log(`\n${red.nombre} -> Stellar\n  ${red.explorador}/tx/${e.origenTx}\n  ${STELLAR.explorador}/tx/${e.stellarTx}`);
   const m = validarMensaje(e.mensaje, { dominioOrigen: red.dominio, destino: e.destino, id: e.id });
   const pub = cliente(red);
   const [recibo, tx] = await Promise.all([pub.getTransactionReceipt({ hash: e.origenTx }), pub.getTransaction({ hash: e.origenTx })]);
@@ -69,7 +69,7 @@ for (const clave of Object.keys(REDES) as ClaveRed[]) {
 
 const c = leer<{ red: string; contrato: string; usuario: string; agente: string; tradeId: Hex; lockTx: string; releaseTx: string }>('escrow');
 if (c) {
-  console.log(`\nSalida a efectivo (escrow ${c.contrato})\n  https://stellar.expert/explorer/testnet/tx/${c.lockTx}\n  https://stellar.expert/explorer/testnet/tx/${c.releaseTx}`);
+  console.log(`\nSalida a efectivo (escrow ${c.contrato})\n  ${STELLAR.explorador}/tx/${c.lockTx}\n  ${STELLAR.explorador}/tx/${c.releaseTx}`);
   try {
     const [l, r] = await Promise.all([llamada(c.lockTx), llamada(c.releaseTx)]);
     const llegada = llegadas.get(c.red);

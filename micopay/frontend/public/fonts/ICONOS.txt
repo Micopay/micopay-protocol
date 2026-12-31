@@ -98,6 +98,7 @@ spa
 speed
 star
 stop_circle
+storage
 storefront
 support
 support_agent

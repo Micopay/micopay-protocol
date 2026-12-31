@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { hexToBytes, bytesToHex, type Hex, type Log } from 'viem';
 import { armarHook, validarMensaje } from '../src/mensaje.js';
 import { calcularQuema, quemaEnRecibo } from '../src/quema.js';
+import { REDES } from '../src/redes.js';
 
 // Mensajes reales de testnet, uno por red (la transaccion de Stellar va al lado).
 const V = JSON.parse(readFileSync(new URL('./vectores.json', import.meta.url), 'utf8')) as Record<string, { mensaje: Hex }>;
@@ -55,8 +56,13 @@ test('siempre llega al menos lo pedido, aun con la comision maxima', () => {
 test('reconoce la quema de una cuenta inteligente, y solo la de ese envio y ese contrato', () => {
   // Pago real desde MetaMask en un telefono: la transaccion no va dirigida al contrato de Circle.
   const c = JSON.parse(readFileSync(new URL('./cuenta-inteligente.json', import.meta.url), 'utf8')) as { destino: string; id: Hex; logs: Log[] };
-  assert.equal(quemaEnRecibo(c.logs, c.destino, c.id)?.amount, 1000157n);
-  assert.equal(quemaEnRecibo(c.logs, c.destino, ID), null);
-  assert.equal(quemaEnRecibo(c.logs, G, c.id), null);
-  assert.equal(quemaEnRecibo(c.logs.map((l) => ({ ...l, address: '0x036CbD53842c5426634e7929541eC2318f3dCF7e' as const })), c.destino, c.id), null);
+  assert.equal(quemaEnRecibo(REDES.base, c.logs, c.destino, c.id)?.amount, 1000157n);
+  assert.equal(quemaEnRecibo(REDES.base, c.logs, c.destino, ID), null);
+  assert.equal(quemaEnRecibo(REDES.base, c.logs, G, c.id), null);
+  // La misma quema hacia otra red (dominio 0) no es un pago nuestro, aunque lleve el id.
+  const otra = c.logs.map((l) => ({ ...l, data: l.data.replace(/(0{62})1b/, '$100') as Hex }));
+  assert.notDeepEqual(otra, c.logs);
+  assert.equal(quemaEnRecibo(REDES.base, otra, c.destino, c.id), null);
+  assert.equal(quemaEnRecibo(REDES.polygon, c.logs, c.destino, c.id), null);
+  assert.equal(quemaEnRecibo(REDES.base, c.logs.map((l) => ({ ...l, address: '0x036CbD53842c5426634e7929541eC2318f3dCF7e' as const })), c.destino, c.id), null);
 });

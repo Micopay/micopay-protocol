@@ -4,7 +4,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { ASSETS, SENDABLE_ASSETS } from '../constants/assets';
 import { ensureTrustline, hasTrustline } from '../services/payment';
 import { ESCROW_ASSET_OPTIONS } from '../constants/escrowAssets';
-import { EVM_FUNDING_ENABLED } from '../constants/features';
+import { useOtraRed } from '../lib/cctp/useOtraRed';
 import { Pill } from '../components/ui';
 import AyudaOtraRed from '../components/otraRed/AyudaOtraRed';
 
@@ -23,14 +23,14 @@ interface ReceivePaymentProps {
   address: string | null;
   onBack: () => void;
   /** Para el enlace de pago (USDC desde otra red). */
-  usuario?: string | null;
+  token?: string | null;
   onConvertir?: () => void;
 }
 
-const ReceivePayment = ({ address, onBack, usuario, onConvertir }: ReceivePaymentProps) => {
+const ReceivePayment = ({ address, onBack, token, onConvertir }: ReceivePaymentProps) => {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
-  const conEnlace = EVM_FUNDING_ENABLED && !!address && !!usuario && !!onConvertir;
+  const conEnlace = useOtraRed(address) && !!address && !!token && !!onConvertir;
   const [pestana, setPestana] = useState<'stellar' | 'otra'>('stellar');
   // Un activo emitido (USDC) solo se puede recibir con trustline. Sin este
   // boton la app no tenia donde crearla, asi que nadie podia recibir USDC.
@@ -91,7 +91,7 @@ const ReceivePayment = ({ address, onBack, usuario, onConvertir }: ReceivePaymen
             <AyudaOtraRed tema="recibir" />
           </div>
         ) : null}
-        {conEnlace && pestana === 'otra' ? <div className="w-full"><Suspense fallback={null}><EnlacePago cuenta={address} usuario={usuario} onConvertir={onConvertir} /></Suspense></div> : <>
+        {conEnlace && pestana === 'otra' ? <div className="w-full"><Suspense fallback={null}><EnlacePago cuenta={address} token={token} onConvertir={onConvertir} /></Suspense></div> : <>
         <p className="text-sm text-on-surface-variant text-center mb-6">
           {t('receive.subtitle')}
         </p>

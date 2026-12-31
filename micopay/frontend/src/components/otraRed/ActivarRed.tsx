@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { REDES, type ClaveRed } from '../../lib/cctp/redes';
+import { IS_TESTNET } from '../../network/profile';
 
 /**
  * Datos para agregar una red a mano. Por WalletConnect la billetera solo comparte
- * las que ya tiene, y las de prueba casi nunca vienen puestas.
+ * las que ya tiene; las de prueba casi nunca vienen puestas, y algunas reales tampoco.
  */
 export default function ActivarRed({ red }: { red: ClaveRed }) {
   const { t } = useTranslation();
@@ -25,7 +26,7 @@ export default function ActivarRed({ red }: { red: ClaveRed }) {
   return (
     <div className="rounded-sm border-2 border-tinta bg-papel p-3 text-[13px]" data-testid="activar-red">
       <p className="font-bold">{t('otraRed.addTitle', { network: r.nombre })}</p>
-      <p className="mt-1 text-gris">{t('otraRed.addText')}</p>
+      <p className="mt-1 text-gris">{t(IS_TESTNET ? 'otraRed.addText' : 'otraRed.addTextMain')}</p>
       <dl className="mt-2 divide-y divide-tinta/20">
         {datos.map(([clave, valor]) => (
           <div key={clave} className="flex items-center justify-between gap-2">

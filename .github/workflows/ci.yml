@@ -122,6 +122,8 @@ jobs:
         run: npm run test:rls-1c-pg
       - name: Tests del mapa de agentes — BLOQUEANTE
         run: npm run test:agent-map
+      - name: Tests del paso al servicio de envios (CCTP) — BLOQUEANTE
+        run: npm run test:cctp-routes
       - name: Tests de disputas — BLOQUEANTE
         run: npm run test:disputes
       - name: Tests de arranque por red (testnet sin /admin) — BLOQUEANTE
@@ -145,6 +147,28 @@ jobs:
       # Al final: pausa a todos los agentes de la base sin KYC live.
       - name: Tests del cambio a Didit live (C0) — BLOQUEANTE
         run: npm run test:didit-cutover
+
+  cctp:
+    name: Servicio de envios (cctp)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cctp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cctp/package-lock.json
+      # La app lleva copia de estos tres: si se separan, una mitad quema y la otra no reconoce.
+      - name: Copias iguales en la app — BLOQUEANTE
+        run: for f in redes mensaje quema; do diff src/$f.ts ../micopay/frontend/src/lib/cctp/$f.ts; done
+      - run: npm ci
+      - name: Tipos — BLOQUEANTE
+        run: npm run typecheck
+      - name: Tests — BLOQUEANTE
+        run: npm test
 
   frontend:
     name: Frontend build + tests (micopay/frontend)

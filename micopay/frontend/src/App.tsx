@@ -93,7 +93,8 @@ import { IS_DEMO_MODE } from "./utils/demoMode";
 import { OPEN_TRADE_STATUSES, pickReusableTrade } from "./utils/reusableTrade";
 import { DEFAULT_ESCROW_ASSET_KEY, OTRA_RED_ASSET_KEY, getEscrowAssetOption } from "./constants/escrowAssets";
 import { startPush, PUSH_PERMISSION_GRANTED_EVENT } from "./lib/push";
-import { IS_TESTNET, PROFILE, enPaginaDePago } from "./network/profile";
+import { ACTIVE_NETWORK, IS_TESTNET, PROFILE, enPaginaDePago, readSelectedNetwork, redDelEnlace } from "./network/profile";
+import { useOtraRed } from "./lib/cctp/useOtraRed";
 import { TestnetStripe } from "./components/NetworkSelector";
 import { backendNetworkMismatch } from "./network/backendNetwork";
 import { switchNetwork } from "./network/switchNetwork";
@@ -188,6 +189,21 @@ function useAppCtx(): AppCtx {
 
 // ── Route wrappers ───────────────────────────────────────────────────────────
 
+/** La cuenta de la persona. En la web no hay llave del dispositivo: es la de la billetera con la que se registro. */
+function useCuenta(): string | null {
+  const { devicePublicKey, sessionUser } = useAppCtx();
+  const [cuenta, setCuenta] = useState<string | null>(null);
+  useEffect(() => {
+    if (devicePublicKey || !IS_EXTERNAL_SIGNER || !sessionUser?.token) return;
+    let cancelled = false;
+    getCurrentUser(sessionUser.token)
+      .then((u) => { if (!cancelled) setCuenta(u.stellar_address ?? null); })
+      .catch(() => { /* sin direccion: la pantalla muestra el aviso */ });
+    return () => { cancelled = true; };
+  }, [devicePublicKey, sessionUser?.token]);
+  return devicePublicKey ?? cuenta;
+}
+
 function HomeRoute() {
   const navigate = useNavigate();
   const { sessionUser, setFlow, onboardingSeen, setActiveAmount, setActiveAssetKey, setOrigenFondos } = useAppCtx();
@@ -263,16 +279,18 @@ function InboxRoute() {
 
 function CashoutRoute() {
   const navigate = useNavigate();
+  const conOtraRed = useOtraRed(useCuenta());
   const { setActiveAmount, activeAssetKey, setActiveAssetKey, origenFondos, setOrigenFondos } = useAppCtx();
   return (
       <CashoutRequest
-          origen={origenFondos}
-          onOrigenChange={EVM_FUNDING_ENABLED ? setOrigenFondos : undefined}
+          origen={conOtraRed ? origenFondos : 'saldo'}
+          onOrigenChange={conOtraRed ? setOrigenFondos : undefined}
           onBack={() => navigate('/')}
           assetKey={activeAssetKey}
           onAssetChange={setActiveAssetKey}
           onSearch={(amount) => {
             setActiveAmount(amount);
+            if (!conOtraRed) setOrigenFondos('saldo');
             navigate('/map');
           }}
       />
@@ -306,23 +324,13 @@ function SendPaymentRoute() {
 
 function ReceivePaymentRoute() {
   const navigate = useNavigate();
-  const { devicePublicKey, sessionUser, setFlow, setActiveAssetKey, setOrigenFondos } = useAppCtx();
-  // En la web no hay llave del dispositivo: la cuenta es la de la billetera
-  // con la que se registro, igual que en Perfil.
-  const [accountAddress, setAccountAddress] = useState<string | null>(null);
-  useEffect(() => {
-    if (devicePublicKey || !IS_EXTERNAL_SIGNER || !sessionUser?.token) return;
-    let cancelled = false;
-    getCurrentUser(sessionUser.token)
-      .then((u) => { if (!cancelled) setAccountAddress(u.stellar_address ?? null); })
-      .catch(() => { /* sin direccion: la pantalla muestra el aviso */ });
-    return () => { cancelled = true; };
-  }, [devicePublicKey, sessionUser?.token]);
+  const { sessionUser, setFlow, setActiveAssetKey, setOrigenFondos } = useAppCtx();
+  const cuenta = useCuenta();
   return (
       <ReceivePayment
-          address={devicePublicKey ?? accountAddress}
+          address={cuenta}
           onBack={() => navigate('/pay')}
-          usuario={sessionUser?.username ?? null}
+          token={sessionUser?.token ?? null}
           onConvertir={() => {
             setFlow('cashout');
             setActiveAssetKey(OTRA_RED_ASSET_KEY);
@@ -437,8 +445,9 @@ function ConfirmRoute() {
   const navigate = useNavigate();
   const location = useLocation();
   const { handleOfferSelected, handleDepositOfferSelected, tradeLoading, tradePhase, tradeError, clearTradeError, activeAssetKey, allowNewTrade,
-    activeAmount, setActiveAmount, origenFondos, setOrigenFondos, prepararFirma, sessionUser, devicePublicKey } =
+    activeAmount, setActiveAmount, origenFondos, setOrigenFondos, prepararFirma, sessionUser } =
     useAppCtx();
+  const cuenta = useCuenta();
   const state = location.state as {
     merchantName: string;
     merchantId: string;
@@ -520,11 +529,11 @@ function ConfirmRoute() {
         return ok;
       }}
     />
-    {deOtraRed && trayendo && devicePublicKey && sessionUser?.token ? (
+    {deOtraRed && trayendo && cuenta && sessionUser?.token ? (
       <Suspense fallback={null}>
         <TraerUsdcSheet
           retiro={{ ...state, verEnvio: undefined, providerFeeMxn: state.providerFeeMxn ?? 0, platformFeeMxn: state.platformFeeMxn ?? 0 }}
-          destino={devicePublicKey}
+          destino={cuenta}
           token={sessionUser.token}
           onClose={() => setTrayendo(false)}
           onBloquear={async () => {
@@ -1040,10 +1049,17 @@ const HIDE_BOTTOMNAV_ROUTES = new Set([
 // The signing screen is a standalone deep-link UI.
 const HIDE_BOTTOMNAV_PREFIX = ['/sign-request/'];
 
-/** El enlace se abrio con la app ya cargada en mainnet: al recargar, el perfil sale del enlace. */
-function RecargarEnTestnet() {
-  useEffect(() => { if (!IS_TESTNET && enPaginaDePago()) window.location.reload(); }, []);
-  return IS_TESTNET ? <Navigate to="/" replace /> : null;
+/** El enlace dice su red. Si la app ya estaba cargada en la otra, se recarga y el perfil sale del enlace. */
+function PagarRoute() {
+  useLocation(); // un enlace de otra red puede llegar sin salir de esta pagina
+  const otra = enPaginaDePago() && redDelEnlace() !== ACTIVE_NETWORK;
+  useEffect(() => { if (otra) window.location.reload(); }, [otra]);
+  // Al salir, la app vuelve a la red que eligio la persona y no a la del enlace.
+  useEffect(() => () => {
+    setTimeout(() => { if (!enPaginaDePago() && readSelectedNetwork() !== ACTIVE_NETWORK) window.location.reload(); });
+  }, []);
+  if (otra) return null;
+  return EVM_FUNDING_ENABLED ? <Suspense fallback={null}><Pagar /></Suspense> : <Navigate to="/" replace />;
 }
 
 function BottomNavAdapter() {
@@ -1495,6 +1511,8 @@ function App() {
   const handleLoginSuccess = (user: UserData) => {
     setSessionUser(user);
     writeJSON(USERS_STORAGE_KEY, user);
+    // Sin esto la cuenta no se conocia hasta volver a abrir la app.
+    void keypairExists().then(async (hay) => { if (hay) setDevicePublicKey(await getPublicKey()); }).catch(() => {});
   };
 
   const handleAccountDeleted = () => {
@@ -1840,7 +1858,7 @@ function App() {
                 {/* Reto Bóveda (Ship It): pagina publica, sin sesion de MicoPay. */}
                 <Route path="/boveda" element={<Boveda />} />
                 {/* Enlace de pago: quien paga no necesita cuenta de MicoPay. */}
-                <Route path="/pagar" element={EVM_FUNDING_ENABLED ? <Suspense fallback={null}><Pagar /></Suspense> : <RecargarEnTestnet />} />
+                <Route path="/pagar" element={<PagarRoute />} />
                 <Route path="/" element={<ProtectedRoute><HomeRoute /></ProtectedRoute>} />
                 <Route path="/history" element={<ProtectedRoute><HistoryRoute /></ProtectedRoute>} />
                 <Route path="/trade/:id" element={<ProtectedRoute><TradeDetailRoute /></ProtectedRoute>} />

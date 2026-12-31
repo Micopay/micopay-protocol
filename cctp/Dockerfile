@@ -1,4 +1,4 @@
-# Servicio de envios (testnet). Contexto: la carpeta cctp/.
+# Servicio de envios. Exige CCTP_RED (PUBLIC o TESTNET) al arrancar. Contexto: la carpeta cctp/.
 FROM node:22.23.4-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./

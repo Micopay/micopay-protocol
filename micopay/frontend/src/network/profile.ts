@@ -56,14 +56,18 @@ export function defaultNetwork(): StellarNetwork {
 }
 
 /**
- * La pagina publica de pago (`/#/pagar`) solo existe en testnet. Quien la abre
- * no tiene la app ni eligio red: se fija aqui, sin guardarla como su eleccion.
+ * La pagina publica de pago (`/#/pagar`). Quien la abre no tiene la app ni eligio
+ * red: la dice el enlace, sin guardarla como su eleccion.
  */
 export const enPaginaDePago = (): boolean =>
   typeof window !== 'undefined' && /^#\/pagar(\?|$)/.test(window.location.hash);
 
+/** Los enlaces de mainnet llevan `n=public`. Sin eso son de testnet, como los primeros. */
+export const redDelEnlace = (): StellarNetwork =>
+  /[?&]n=public(&|$)/.test(window.location.hash) ? 'PUBLIC' : 'TESTNET';
+
 export function readSelectedNetwork(): StellarNetwork {
-  if (enPaginaDePago()) return 'TESTNET';
+  if (enPaginaDePago()) return redDelEnlace();
   try {
     return parseNetwork(localStorage.getItem(NETWORK_STORAGE_KEY)) ?? defaultNetwork();
   } catch {

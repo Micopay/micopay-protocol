@@ -27,14 +27,14 @@ echo "Backend en http://localhost:3002"
   SECRET_ENCRYPTION_KEY="$(printf '0%.0s' {1..64})" \
   ESCROW_ASSET=USDC ESCROW_CONTRACTS="USDC=$ESCROW" ESCROW_ASSET_ISSUERS="USDC=$EMISOR" \
   ESCROW_DECLINE_CONTRACT_IDS="$ESCROW" ESCROW_PAID_REPORT_CONTRACT_IDS="$ESCROW" \
-  KYC_GATE_ENABLED=false EVENT_LISTENER_ENABLED=false ESCROW_RECONCILIATION_ENABLED=false \
+  CCTP_UPSTREAM=http://127.0.0.1:3010 KYC_GATE_ENABLED=false EVENT_LISTENER_ENABLED=false ESCROW_RECONCILIATION_ENABLED=false \
   AUTH_RATE_LIMIT_MAX=200 TRADE_RATE_LIMIT_MAX=100 IP_RATE_LIMIT_MAX=500 \
   CORS_ALLOWED_ORIGINS=http://localhost:5181 npx tsx src/index.ts) > data/backend.log 2>&1 &
 echo "Servicio de envios en http://localhost:3010"
-npx tsx src/servicio.ts > data/servicio.log 2>&1 &
+CCTP_RED=TESTNET DETRAS_DE_BACKEND=1 npx tsx src/servicio.ts > data/servicio.log 2>&1 &
 echo "App en http://localhost:5181"
 (cd "$RAIZ/micopay/frontend" && env $(grep -h '^VITE_WALLETCONNECT_PROJECT_ID=' .env.testnet) VITE_DEFAULT_NETWORK=TESTNET VITE_API_URL=http://localhost:3002 \
-  VITE_DEV_USDC_ISSUER="$EMISOR" VITE_ENABLE_EVM_FUNDING=true VITE_CCTP_SERVICE_URL=http://localhost:3010 \
+  VITE_DEV_USDC_ISSUER="$EMISOR" VITE_ENABLE_EVM_FUNDING=true \
   npx vite --mode development) > data/web.log 2>&1 &
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 echo "Registros en cctp/data/*.log. Ctrl+C para apagar."

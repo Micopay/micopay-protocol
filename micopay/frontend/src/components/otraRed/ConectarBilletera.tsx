@@ -5,6 +5,7 @@ import { Button } from '../ui';
 import { REDES } from '../../lib/cctp/redes';
 import { buscarBilleteras, conectar, conectarCelular, desconectar, rechazo, redConMas, useConectada, useOpciones } from '../../lib/cctp/billeteraEvm';
 import { HAY_WALLETCONNECT, SinRedes, esCelular } from '../../lib/cctp/walletConnectEvm';
+import { IS_TESTNET } from '../../network/profile';
 import ActivarRed from './ActivarRed';
 import { corta, tengo6 } from './formato';
 import { Nota } from './piezas-base';
@@ -58,7 +59,7 @@ export default function ConectarBilletera({ mostrarSaldo = true }: { mostrarSald
     try { await conectarCelular((uri) => { if (vigente()) setEnlace(uri); }); } catch (e) {
       if (vigente()) {
         setSinRedes(e instanceof SinRedes);
-        setError(t(rechazo(e) ? 'otraRed.cancelled' : e instanceof SinRedes ? 'otraRed.errNetworks' : 'otraRed.errConnect'));
+        setError(t(rechazo(e) ? 'otraRed.cancelled' : e instanceof SinRedes ? (IS_TESTNET ? 'otraRed.errNetworks' : 'otraRed.errNetworksMain') : 'otraRed.errConnect'));
       }
     } finally { if (vigente()) { setEnlace(null); setOcupada(false); } }
   };
@@ -95,7 +96,7 @@ export default function ConectarBilletera({ mostrarSaldo = true }: { mostrarSald
           <li>{t('otraRed.trust3')}</li>
         </ul>
       </div>
-      <Nota><strong className="block">{t('otraRed.testTitle')}</strong>{t('otraRed.testText')}</Nota>
+      {IS_TESTNET ? <Nota><strong className="block">{t('otraRed.testTitle')}</strong>{t('otraRed.testText')}</Nota> : null}
       {opciones.map((o) => (
         <Button key={o.uuid} type="button" variant="ghost" block disabled={ocupada} onClick={() => void elegir(o.uuid)}>
           {/^data:image\//.test(o.icono) ? <img src={o.icono} alt="" className="h-6 w-6" /> : null}

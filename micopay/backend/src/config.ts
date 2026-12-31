@@ -229,7 +229,7 @@ export const config = {
    */
   testnetProxyHost: (process.env.TESTNET_PROXY_HOST || '').trim().toLowerCase(),
   testnetProxyUpstream: process.env.TESTNET_PROXY_UPSTREAM || 'http://127.0.0.1:3001',
-  /** Servicio de envios CCTP en el contenedor de al lado. Solo testnet. */
+  /** Servicio de envios CCTP en el contenedor de al lado, uno por red. */
   cctpUpstream: process.env.CCTP_UPSTREAM || '',
   /** Interfaz donde escucha. El backend de testnet usa 127.0.0.1: solo le llega el paso de mainnet. */
   listenHost: process.env.LISTEN_HOST || '0.0.0.0',
@@ -449,9 +449,10 @@ export function validateConfig() {
     errors.push('TESTNET_PROXY_HOST is only allowed on the PUBLIC backend.');
   }
 
-  // Igual que el paso a testnet: solo loopback, y nunca en mainnet.
-  if (config.cctpUpstream && (config.stellarNetwork !== 'TESTNET' || !/^http:\/\/127\.0\.0\.1:\d+$/.test(config.cctpUpstream))) {
-    errors.push('CCTP_UPSTREAM is only allowed on TESTNET and must be http://127.0.0.1:<port>.');
+  // Solo loopback. Que sea de la misma red lo comprueba el servicio en cada
+  // peticion (`x-cctp-red`).
+  if (config.cctpUpstream && !/^http:\/\/127\.0\.0\.1:\d+$/.test(config.cctpUpstream)) {
+    errors.push('CCTP_UPSTREAM must be http://127.0.0.1:<port>.');
   }
 
   // C0: el entorno de Didit decide qué aprobaciones cuentan. Un valor raro no
