@@ -154,6 +154,15 @@ mainnet, and there is no CETES escrow yet.
 - **Already existed:** the escrow contract, the MicoPay app, its agent network,
   and the QR cash-out flow.
 
+### Backed by a Stellar Instaward
+
+In 2026, MicoPay received a **Stellar Instaward** through the Mexico chapter to
+build its [administration console](https://github.com/Micopay/micopay-admin). The
+team uses it to follow operations, review cash agents, and compare our records
+with what the escrow contract says on Stellar. It cannot move users' funds.
+
+The console is separate from the Full Orbit work and is not part of this entry.
+
 > The rest of this README describes MicoPay as a whole and was written earlier.
 > Where it calls the USDC integration "testnet" or "off by default", this section
 > is the current one.
