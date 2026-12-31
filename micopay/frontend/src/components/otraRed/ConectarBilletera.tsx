@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { QRCodeSVG } from 'qrcode.react';
 import { Button } from '../ui';
 import { REDES } from '../../lib/cctp/redes';
-import { buscarBilleteras, conectar, conectarCelular, desconectar, rechazo, redConMas, useConectada, useOpciones } from '../../lib/cctp/billeteraEvm';
+import { buscarBilleteras, conectar, conectarCelular, desconectar, rechazo, recuperarCelular, redConMas, useConectada, useOpciones } from '../../lib/cctp/billeteraEvm';
 import { HAY_WALLETCONNECT, SinRedes, esCelular } from '../../lib/cctp/walletConnectEvm';
 import { IS_TESTNET } from '../../network/profile';
 import ActivarRed from './ActivarRed';
@@ -22,7 +22,7 @@ export default function ConectarBilletera({ mostrarSaldo = true }: { mostrarSald
   /** Codigo de WalletConnect mientras se espera la aprobacion. */
   const [enlace, setEnlace] = useState<string | null>(null);
   const intento = useRef(0);
-  useEffect(() => { buscarBilleteras(); }, []);
+  useEffect(() => { buscarBilleteras(); void recuperarCelular(); }, []);
 
   if (conectada) {
     const mejor = redConMas(conectada.saldos);

@@ -463,6 +463,32 @@ describe('billetera del celular (WalletConnect)', () => {
     expect(rechazo(await pedir(s, 'eth_sendTransaction', [{}]).catch((e) => e))).toBe(true);
     expect(rechazo(await pedir(s, 'eth_sendTransaction', [{}]).catch((e) => e))).toBe(false);
   });
+  it('al volver de la billetera reabre la conexion, y con la pagina recargada la retoma', async () => {
+    localStorage.clear();
+    vi.stubEnv('VITE_WALLETCONNECT_PROJECT_ID', 'prueba');
+    const oyentes: Record<string, (e: object) => void> = {};
+    const restartTransport = vi.fn(async () => {});
+    const sesion = { topic: 'T', expiry: Date.now() / 1000 + 999, peer: { metadata: { name: 'MetaMask' } }, namespaces: { eip155: { accounts: [`eip155:84532:${CUENTA}`] } } };
+    vi.doMock('@walletconnect/sign-client', () => ({ SignClient: { init: async () => ({
+      connect: async () => ({ uri: 'wc:prueba', approval: () => new Promise(() => {}) }), disconnect: async () => {},
+      core: { relayer: { restartTransport } }, session: { getAll: () => [] }, on: (e: string, f: (x: object) => void) => { oyentes[e] = f; },
+    }) } }));
+    let wc = await import('../lib/cctp/walletConnectEvm');
+    expect(await wc.recuperarWc(() => {})).toBeNull();
+    void wc.conectarWc(() => {}, () => {});
+    await waitFor(() => expect(localStorage.getItem('micopay-origen-wc')).not.toBeNull());
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(restartTransport).toHaveBeenCalled());
+    vi.resetModules();
+    wc = await import('../lib/cctp/walletConnectEvm');
+    const retomada = wc.recuperarWc(() => {});
+    await new Promise((r) => setTimeout(r, 20));
+    oyentes.session_connect!({ session: sesion });
+    const s = await retomada;
+    expect(s?.redes).toEqual(['base']);
+    s!.cerrar();
+    expect(localStorage.getItem('micopay-origen-wc')).toBeNull();
+  });
   it('sin ninguna de las cinco redes, cierra la sesion', async () => {
     const { sesion, disconnect } = await conectar([`eip155:1:${CUENTA}`]);
     await expect(sesion).rejects.toThrow('Ninguna');
