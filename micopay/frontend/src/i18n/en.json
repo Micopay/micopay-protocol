@@ -1238,6 +1238,7 @@
       "refunded": "Refunded"
     },
     "from": "From {{who}}",
+    "fromNetwork": "From {{network}}",
     "to": "To {{who}}",
     "received": "Received",
     "sent": "Sent"
