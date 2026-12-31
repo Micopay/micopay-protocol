@@ -46,7 +46,8 @@ the published web app. The payer used MetaMask on a phone.
 | Payment link from Base | Tested | **Tested with real USDC** |
 | Arbitrum, Polygon, Avalanche, Ethereum | Configured, no transfer yet | Configured, no transfer yet |
 | USDC from Base, locked in the escrow and released to the agent | Tested, with a simulated agent and cash | Not tested yet |
-| Who can receive | Any account | Only our own accounts for now, up to 100 USDC per transfer |
+| Cash out with USDC already on Stellar | Tested | **Tested with real USDC** ([release](https://stellar.expert/explorer/public/tx/e66c22163e0f1da9ec3b230632df2daa014a4ac3bc4155b788d1cf7f22b8dc2b)) |
+| Who can receive from another network | Any account | Only our own accounts for now, up to 100 USDC per transfer |
 
 ### Try it or check it
 
@@ -104,11 +105,17 @@ distributed publicly.
 > locks XLM. The five escrow functions (`lock`, `report_paid`, `release`,
 > `decline`, `refund`) were invoked from the app with real funds:
 > [mainnet validation](./docs/validation/MISION_MAINNET_2026-11-27.md).
+>
+> Since December 7, 2026 a second instance of the same contract,
+> [`CBEGY3H4…NDPZL`](https://stellar.expert/explorer/public/contract/CBEGY3H4JXQZV5ROWMD2BKT2F2FQPBCBTO6SLICHIOUPH2XTGRTNDPZL),
+> locks **USDC**. A withdrawal of 15.63 USDC was completed in it:
+> [lock](https://stellar.expert/explorer/public/tx/40ab288ce3812a3119882769c6d1bb53c4266a99843a7930aed524771b7de718),
+> [release](https://stellar.expert/explorer/public/tx/e66c22163e0f1da9ec3b230632df2daa014a4ac3bc4155b788d1cf7f22b8dc2b).
 
 ## What it is
 
-A client who wants pesos in cash sells XLM to a cash agent near them (or buys
-XLM by handing over cash). The client's funds sit in the escrow until the agent
+A client who wants pesos in cash sells **USDC or XLM** to a cash agent near them
+(or buys them by handing over cash). The client's funds sit in the escrow until the agent
 confirms the cash handover, so neither side has to trust the other with the
 digital side of the trade. Keys stay with each user: on the phone, or in the
 user's own Stellar wallet on the web.
@@ -120,7 +127,7 @@ user's own Stellar wallet on the web.
 1. Open [app.micopay.com.mx](https://app.micopay.com.mx), create an account and
    connect your Stellar wallet (for example Varial).
 2. Pick an agent on the map and request a withdrawal in MXN.
-3. Lock your XLM in the escrow (one signature).
+3. Lock your USDC or XLM in the escrow (one signature).
 4. Meet the agent and show your QR code.
 
 **Agent (cash provider):**
@@ -128,11 +135,11 @@ user's own Stellar wallet on the web.
 1. Register as an agent: your location and the amounts you serve.
 2. Accept the request in your inbox.
 3. Scan the client's QR, hand over the cash, and release: the app records the
-   cash delivery on-chain and pays you the XLM.
+   cash delivery on-chain and pays you the USDC or XLM.
 4. If you cannot serve the client, tap **"Rechazar y devolver al cliente"** and
-   the XLM goes back at once.
+   the funds go back at once.
 
-If nobody releases, the client recovers the XLM with **"Recuperar fondos"**
+If nobody releases, the client recovers the funds with **"Recuperar fondos"**
 once the 2-hour lock expires (the backend also refunds expired trades
 automatically).
 
@@ -203,8 +210,8 @@ does not independently verify that cash changed hands.
 MicoPay is under active development. Code being present does not mean a feature
 is enabled in every APK or ready for unrestricted mainnet use.
 
-- **Stellar mainnet:** the web app uses real XLM. Only the XLM escrow is live
-  on mainnet. The mainnet Android APK is not distributed publicly yet.
+- **Stellar mainnet:** the web app uses real USDC and XLM, each with its own
+  escrow instance. With USDC, withdrawals are tested; cash deposits are not yet. The mainnet Android APK is not distributed publicly yet.
 - **Stellar Testnet:** used for app testing. Testnet assets are not real funds.
   A Testnet APK can still connect to the shared backend and identity providers;
   this network setting does not isolate every service.
