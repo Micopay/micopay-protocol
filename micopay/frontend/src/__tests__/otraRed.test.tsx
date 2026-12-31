@@ -22,9 +22,10 @@ function encender() {
 
 /** El servicio de envios: condiciones antes de firmar, y lo demas. */
 const CONDICIONES = { red: 'TESTNET', permitido: true, operativo: true, minimo6: '500000', tope6: '10000000000', redes: ['base', 'arbitrum', 'polygon', 'avalanche', 'ethereum'] };
-const servicio = (condiciones: object, resto: object | null) => vi.fn(async (url: string) =>
+const servicio = (condiciones: object, resto: object | null, anuncio: (cuerpo: { paso?: string }) => Response = () => new Response('{"ok":true}', { status: 201 })) => vi.fn(async (url: string, o?: RequestInit) =>
+  (String(url).includes('/anuncios') ? anuncio(JSON.parse(String(o?.body ?? '{}'))) :
   (String(url).includes('/condiciones/') ? new Response(JSON.stringify({ ...CONDICIONES, ...condiciones }), { status: 200 })
-    : new Response(JSON.stringify(resto ?? {}), { status: resto ? 200 : 404 })));
+    : new Response(JSON.stringify(resto ?? {}), { status: resto ? 200 : 404 }))));
 
 beforeEach(async () => {
   vi.resetModules();
@@ -32,7 +33,7 @@ beforeEach(async () => {
   const { default: i18n } = await import('../i18n');
   await i18n.changeLanguage('es');
 });
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.doUnmock('../services/api'); vi.doUnmock('../lib/cctp/quema'); vi.doUnmock('../lib/cctp/useOtraRed'); vi.doUnmock('../services/payment'); vi.doUnmock('../lib/cctp/billeteraEvm'); vi.doUnmock('../lib/cctp/cuentaStellar'); vi.doUnmock('@walletconnect/sign-client'); });
+afterEach(() => { vi.restoreAllMocks(); delete (navigator as { locks?: unknown }).locks; vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.doUnmock('../services/api'); vi.doUnmock('../lib/cctp/quema'); vi.doUnmock('../lib/cctp/useOtraRed'); vi.doUnmock('../services/payment'); vi.doUnmock('../lib/cctp/billeteraEvm'); vi.doUnmock('../lib/cctp/cuentaStellar'); vi.doUnmock('@walletconnect/sign-client'); });
 
 describe('copias del motor', () => {
   it.each(['redes', 'mensaje', 'quema'])('%s.ts es igual al de cctp/src', (f) => {
@@ -133,50 +134,117 @@ describe('hoja de traer USDC', () => {
   const retiro = { merchantId: 'agente', amountMxn: 200, providerFeeMxn: 2, platformFeeMxn: 2 };
   const cuenta = { existe: true, usdcActivo: true, usdc7: 0n, xlmLibre: 100 };
 
-  async function abrir(o: { quemar?: ReturnType<typeof vi.fn>; cuenta?: object; abiertas?: object[]; buscar?: string | null; condiciones?: object; envio?: object } = {}) {
+  async function abrir(o: { quemar?: ReturnType<typeof vi.fn>; autorizar?: ReturnType<typeof vi.fn>; permiso?: bigint; anuncio?: (c: { paso?: string }) => Response; cuenta?: object; abiertas?: object[]; buscar?: string | null; condiciones?: object; envio?: object } = {}) {
     encender();
     const quemar = o.quemar ?? vi.fn();
+    const autorizar = o.autorizar ?? vi.fn();
     const buscarQuema = vi.fn(async (): Promise<string | null> => o.buscar ?? null);
     vi.doMock('../services/api', () => ({ getEscrowAssetRate: async () => ({ rate: 18 }), getActiveTrades: async () => o.abiertas ?? [] }));
     vi.doMock('../services/payment', () => ({ ensureTrustline: vi.fn() }));
     vi.doMock('../lib/cctp/cuentaStellar', async (real) => ({ ...(await real<object>()), leerCuenta: async () => o.cuenta ?? cuenta }));
-    vi.doMock('../lib/cctp/quema', async (real) => ({ ...(await real<object>()), quemar, buscarQuema, comisionBps: async () => 1, cliente: () => ({ getBlockNumber: async () => 7n }) }));
+    vi.doMock('../lib/cctp/quema', async (real) => ({ ...(await real<object>()), quemar, autorizar, leerPermiso: async () => o.permiso ?? 0n, buscarQuema, comisionBps: async () => 1, cliente: () => ({ getBlockNumber: async () => 7n }) }));
     const conectada = { nombre: 'MetaMask', cuenta: '0x8E02CEb46daF88b0c2fcc180cf618b74E0bDD6E2', saldos: { base: 20_000_000n } };
     vi.doMock('../lib/cctp/billeteraEvm', async (real) => ({ ...(await real<object>()), useConectada: () => conectada, useOpciones: () => [], buscarBilleteras: () => {}, firmarEn: async () => ({}), refrescarSaldos: async () => {} }));
-    vi.stubGlobal('fetch', servicio({ ...o.condiciones }, { estado: 'quemado', ...o.envio }));
+    vi.stubGlobal('fetch', servicio({ ...o.condiciones }, { estado: 'quemado', ...o.envio }, o.anuncio));
     const { default: Hoja } = await import('../components/otraRed/TraerUsdcSheet');
     const intencion = await import('../lib/cctp/intencion');
     const onBloquear = vi.fn(async () => true);
     const pintar = () => render(<Hoja retiro={retiro} destino={G} token="t" onClose={() => {}} onBloquear={onBloquear} bloqueando={false} errorBloqueo={null} onOtroAgente={() => {}} onCambiarMonto={() => {}} />);
-    return { quemar, buscarQuema, onBloquear, intencion, pintar };
+    return { quemar, autorizar, buscarQuema, onBloquear, intencion, pintar };
   }
   const base = { id: `0x${'11'.repeat(16)}` as `0x${string}`, destino: G, red: 'base' as const, cuenta: '0x8E02CEb46daF88b0c2fcc180cf618b74E0bDD6E2' as const, amount: '11445000', maxFee: '1374', desdeBloque: '7', retiro };
 
   it('guarda el avance antes de cada firma y no bloquea sola', async () => {
     const vistos: (string | undefined)[] = [];
+    const paso = () => JSON.parse(localStorage.getItem('micopay_traer_usdc@testnet')!).paso;
+    const autorizar = vi.fn(async (_r, _w, _m, avisar) => { avisar('permiso'); vistos.push(paso()); });
     const quemar = vi.fn(async (_r, _w, _e, avisar) => {
-      const paso = () => JSON.parse(localStorage.getItem('micopay_traer_usdc@testnet')!).paso;
-      avisar('permiso'); vistos.push(paso());
+      vistos.push(paso());
       avisar('quema'); vistos.push(paso());
       avisar('quema', TX); vistos.push(paso());
       return TX;
     });
-    const { pintar, onBloquear } = await abrir({ quemar });
+    const { pintar, onBloquear } = await abrir({ quemar, autorizar });
     pintar();
-    fireEvent.click(await screen.findByRole('button', { name: 'Aprobar en MetaMask' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Continuar' }));
     expect(await screen.findByTestId('en-camino')).toBeInTheDocument();
-    expect(vistos).toEqual(['permiso', 'firmando', 'enviado']);
+    expect(vistos).toEqual(['permiso', 'autorizado', 'firmando', 'enviado']);
     expect(onBloquear).not.toHaveBeenCalled();
   });
 
-  it('si cancela en su billetera, lo dice y permite intentar otra vez', async () => {
-    const quemar = vi.fn(async (_r, _w, _e, avisar) => { avisar('quema'); throw Object.assign(new Error('x'), { cause: { code: 4001 } }); });
-    const { pintar, intencion } = await abrir({ quemar });
+  const NO = Object.assign(new Error('x'), { cause: { code: 4001 } });
+  it('si no autoriza, no queda nada y suelta el enlace', async () => {
+    const { pintar, intencion, quemar } = await abrir({ autorizar: vi.fn(async (_r, _w, _m, avisar) => { avisar('permiso'); throw NO; }) });
     pintar();
-    fireEvent.click(await screen.findByRole('button', { name: 'Aprobar en MetaMask' }));
-    expect(await screen.findByText('Cancelaste. No se movió tu dinero.')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Continuar' }));
+    expect(await screen.findByText('No autorizaste el monto. No se movió tu USDC.')).toBeInTheDocument();
     expect(intencion.retiroPendiente.leer()).toBeNull();
-    expect(screen.getByRole('button', { name: 'Aprobar en MetaMask' })).toBeEnabled();
+    expect(quemar).not.toHaveBeenCalled();
+    expect(vi.mocked(fetch).mock.calls.map((c) => String(c[0])).some((u) => /\/anuncios\/0x/.test(u))).toBe(true);
+    expect(screen.getByRole('button', { name: 'Continuar' })).toBeEnabled();
+  });
+  it('si cancela el pago, conserva lo autorizado y pide solo ese paso', async () => {
+    const quemar = vi.fn(async (_r, _w, _e, avisar) => { avisar('quema'); throw NO; });
+    const { pintar, intencion, autorizar } = await abrir({ quemar });
+    pintar();
+    fireEvent.click(await screen.findByRole('button', { name: 'Continuar' }));
+    expect(await screen.findByText(/Cancelaste el pago. Tu USDC no salió/)).toBeInTheDocument();
+    expect(intencion.retiroPendiente.leer()).toMatchObject({ paso: 'autorizado' });
+    fireEvent.click(await screen.findByRole('button', { name: /^Traer 11\.\d+ USDC$/ }));
+    await waitFor(() => expect(quemar).toHaveBeenCalledTimes(2));
+    expect(autorizar).toHaveBeenCalledTimes(1);
+    // El mismo envio las dos veces, y siempre buscando antes el anterior.
+    expect(quemar.mock.calls[1]![2]).toEqual(quemar.mock.calls[0]![2]);
+    expect(quemar.mock.calls[1]![4]).toEqual({ desdeBloque: 7n });
+  });
+  it('en el celular se detiene entre los dos pasos y dice que falta', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android');
+    const { pintar, quemar } = await abrir({ permiso: 1n });
+    pintar();
+    fireEvent.click(await screen.findByRole('button', { name: 'Continuar' }));
+    expect(await screen.findByText('Falta enviarlo')).toBeInTheDocument();
+    expect(quemar).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /^Traer/ }));
+    await waitFor(() => expect(quemar).toHaveBeenCalledTimes(1));
+  });
+  it('al volver, "falta" solo si la red confirma el permiso', async () => {
+    const con = await abrir({ permiso: 11_445_000n });
+    con.intencion.retiroPendiente.guardar({ ...base, paso: 'permiso', creado: Date.now() });
+    const { unmount } = con.pintar();
+    expect(await screen.findByTestId('falta-pagar')).toBeInTheDocument();
+    unmount();
+    vi.resetModules();
+    const sin = await abrir({ permiso: 5n });
+    sin.intencion.retiroPendiente.guardar({ ...base, paso: 'autorizado', creado: Date.now() });
+    sin.pintar();
+    expect(await screen.findByRole('button', { name: 'Continuar' })).toBeInTheDocument();
+    expect(screen.queryByTestId('falta-pagar')).toBeNull();
+  });
+  it('si entre los dos pasos cambio la tasa, no pide el pago', async () => {
+    const { pintar, intencion, quemar } = await abrir({ permiso: 5_000_000n });
+    intencion.retiroPendiente.guardar({ ...base, amount: '5000000', paso: 'autorizado', creado: Date.now() });
+    pintar();
+    fireEvent.click(await screen.findByRole('button', { name: 'Traer 5.00 USDC' }));
+    expect(await screen.findByText(/La tasa cambió y ese monto ya no alcanza/)).toBeInTheDocument();
+    expect(quemar).not.toHaveBeenCalled();
+  });
+  it.each([[503, {}, /no responde/], [409, { error: 'en-proceso' }, /Ya hay un pago en proceso/], [409, { error: 'pagado' }, /ya se pagó/]])('sin apartar el envio no pide ninguna firma (%s %j)', async (status, cuerpo, texto) => {
+    const { pintar, autorizar, quemar } = await abrir({ anuncio: () => new Response(JSON.stringify(cuerpo), { status }) });
+    pintar();
+    fireEvent.click(await screen.findByRole('button', { name: 'Continuar' }));
+    expect(await screen.findByText(texto)).toBeInTheDocument();
+    expect(autorizar).not.toHaveBeenCalled();
+    expect(quemar).not.toHaveBeenCalled();
+  });
+  it.each(['permiso', 'quema'])('empezado en otro navegador (%s): sigue con el mismo envio', async (paso) => {
+    const adoptar = { id: base.id, amount: '11445000', maxFee: '1374', desdeBloque: '3', paso };
+    const { pintar, autorizar, quemar } = await abrir({ anuncio: (c) => new Response(JSON.stringify(c.paso === 'permiso' ? { adoptar } : { ok: true }), { status: 200 }) });
+    pintar();
+    fireEvent.click(await screen.findByRole('button', { name: 'Continuar' }));
+    await waitFor(() => expect(quemar).toHaveBeenCalledTimes(1));
+    expect(quemar.mock.calls[0]![2]).toEqual({ amount: 11_445_000n, maxFee: 1374n, destino: G, id: base.id });
+    expect(quemar.mock.calls[0]![4]).toEqual({ desdeBloque: 3n });
+    expect(autorizar).toHaveBeenCalledTimes(paso === 'permiso' ? 1 : 0);
   });
 
   it('si no se sabe si el envio salio, no ofrece enviar otra vez', async () => {
@@ -185,7 +253,7 @@ describe('hoja de traer USDC', () => {
     pintar();
     expect(await screen.findByText('Estamos revisando tu envío. No lo envíes otra vez.')).toBeInTheDocument();
     await waitFor(() => expect(buscarQuema).toHaveBeenCalled());
-    expect(screen.queryByRole('button', { name: /Aprobar|Empezar/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Continuar|Empezar/ })).toBeNull();
   });
 
   it('si la quema se mina con la pagina abierta, la encuentra sola', async () => {
@@ -215,7 +283,7 @@ describe('hoja de traer USDC', () => {
   ])('no pide firmas si el servicio no lo va a entregar %#', async (condiciones, texto) => {
     const { pintar, quemar, intencion } = await abrir({ condiciones });
     pintar();
-    fireEvent.click(await screen.findByRole('button', { name: 'Aprobar en MetaMask' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Continuar' }));
     expect(await screen.findByText(texto)).toBeInTheDocument();
     expect(quemar).not.toHaveBeenCalled();
     expect(intencion.retiroPendiente.leer()).toBeNull();
@@ -291,7 +359,7 @@ describe('hoja de traer USDC', () => {
     const b = await abrir({ abiertas: [{ seller_id: 'yo', buyer_id: 'agente' }] });
     b.pintar();
     expect(await screen.findByText(/Ya tienes una operación abierta/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Aprobar/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Continuar/ })).toBeNull();
   });
 });
 
@@ -325,7 +393,7 @@ describe('enlace de pago', () => {
     expect(screen.getByRole('heading', { name: 'Págale a @ana_mx' })).toBeInTheDocument();
     expect(screen.getByText('20.00 USDC')).toBeInTheDocument();
     expect(await screen.findByText(/No encontramos una billetera/)).toBeInTheDocument();
-    expect(screen.getByText('MicoPay no puede mover tu dinero.')).toBeInTheDocument();
+    expect(screen.getByText(/MicoPay no puede mover tu dinero/)).toBeInTheDocument();
     expect(screen.getByText(/No uses dinero real/)).toBeInTheDocument();
   });
   it.each(['llego', 'enviado'])('un pago anterior (%s) de otro enlace no impide pagar este', async (paso) => {
@@ -333,14 +401,14 @@ describe('enlace de pago', () => {
     const { networkScopedKey } = await import('../network/profile');
     const viejo = { id: `0x${'33'.repeat(16)}`, cobro: `0x${'44'.repeat(16)}`, destino: G, red: 'base', cuenta, amount: '1000157', maxFee: '157', paso, tx: TX, desdeBloque: '1', creado: 1 };
     const quemar = vi.fn(async (_r: unknown, _w: unknown, _e: unknown, avisar: (p: string, h?: string) => void) => { avisar('quema'); avisar('quema', TX); return TX; });
-    vi.doMock('../lib/cctp/quema', async (real) => ({ ...(await real<object>()), quemar, comisionBps: async () => 1, cliente: () => ({ getBlockNumber: async () => 7n }) }));
+    vi.doMock('../lib/cctp/quema', async (real) => ({ ...(await real<object>()), quemar, autorizar: async () => {}, comisionBps: async () => 1, cliente: () => ({ getBlockNumber: async () => 7n }) }));
     const conectada = { nombre: 'MetaMask', cuenta, saldos: { base: 30_000_000n } };
     vi.doMock('../lib/cctp/billeteraEvm', async (real) => ({ ...(await real<object>()), useConectada: () => conectada, useOpciones: () => [], buscarBilleteras: () => {}, firmarEn: async () => ({}), refrescarSaldos: async () => {} }));
     encender();
     localStorage.setItem(networkScopedKey('micopay_pago_usdc'), JSON.stringify(viejo));
     localStorage.setItem('micopay_pago_usdc', JSON.stringify(viejo));
     await pagar({ ...cobro, pagos: [] });
-    fireEvent.click(await screen.findByRole('button', { name: 'Aprobar en MetaMask' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Continuar' }));
     await waitFor(() => expect(quemar).toHaveBeenCalledTimes(1));
     const { pagoDe } = await import('../lib/cctp/intencion');
     expect(pagoDe(cobro.id).leer()).toMatchObject({ cobro: cobro.id, tx: TX });
@@ -351,22 +419,23 @@ describe('enlace de pago', () => {
   });
   it('dos pestanas a la vez: una firma y la otra se detiene', async () => {
     let libre = true;
-    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { locks: { request: async (_n: string, _o: object, f: (l: object | null) => Promise<unknown>) => {
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: async (_n: string, _o: object, f: (l: object | null) => Promise<unknown>) => {
       if (!libre) return f(null);
       libre = false;
       try { return await f({}); } finally { libre = true; }
-    } } }));
+    } } });
     let soltar = () => {};
-    const quemar = vi.fn(async (_r: unknown, _w: unknown, _e: unknown, avisar: (p: string, h?: string) => void) => { avisar('permiso'); await new Promise<void>((r) => { soltar = r; }); avisar('quema'); avisar('quema', TX); return TX; });
-    vi.doMock('../lib/cctp/quema', async (real) => ({ ...(await real<object>()), quemar, comisionBps: async () => 1, cliente: () => ({ getBlockNumber: async () => 7n }) }));
+    const autorizar = vi.fn(async (_r: unknown, _w: unknown, _m: unknown, avisar: (p: string) => void) => { avisar('permiso'); await new Promise<void>((r) => { soltar = r; }); });
+    const quemar = vi.fn(async (_r: unknown, _w: unknown, _e: unknown, avisar: (p: string, h?: string) => void) => { avisar('quema'); avisar('quema', TX); return TX; });
+    vi.doMock('../lib/cctp/quema', async (real) => ({ ...(await real<object>()), quemar, autorizar, leerPermiso: async () => 0n, comisionBps: async () => 1, cliente: () => ({ getBlockNumber: async () => 7n }) }));
     const conectada = { nombre: 'MetaMask', cuenta: '0x617BAcF3Ef38B1591220BFfdb031d09855A3E476', saldos: { base: 30_000_000n } };
     vi.doMock('../lib/cctp/billeteraEvm', async (real) => ({ ...(await real<object>()), useConectada: () => conectada, useOpciones: () => [], buscarBilleteras: () => {}, firmarEn: async () => ({}), refrescarSaldos: async () => {} }));
     await pagar({ ...cobro, pagos: [] });
     await pagar({ ...cobro, pagos: [] });
-    const botones = await waitFor(() => { const b = screen.getAllByRole('button', { name: 'Aprobar en MetaMask' }); expect(b).toHaveLength(2); return b; });
+    const botones = await waitFor(() => { const b = screen.getAllByRole('button', { name: 'Continuar' }); expect(b).toHaveLength(2); return b; });
     fireEvent.click(botones[0]!);
-    await waitFor(() => expect(quemar).toHaveBeenCalledTimes(1));
-    fireEvent.click(botones[1]!);
+    await waitFor(() => expect(autorizar).toHaveBeenCalledTimes(1));
+    fireEvent.click(await screen.findByRole('button', { name: 'Continuar' }));
     expect(await screen.findByText(/otro envío sin terminar/)).toBeInTheDocument();
     soltar();
     await waitFor(() => expect(screen.getAllByTestId('en-camino')).toHaveLength(2));
@@ -380,10 +449,33 @@ describe('enlace de pago', () => {
     expect(await screen.findByTestId('en-camino')).toBeInTheDocument();
     expect(screen.queryByText(/No se movió tu dinero/)).toBeNull();
   });
+  it('un pago en proceso se dice, y quien lo empezo puede seguir', async () => {
+    await pagar({ ...cobro, enProceso: true, pagos: [] });
+    expect(await screen.findByText(/Ya hay un pago en proceso/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Continuar$|Conectar/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Fui yo, continuar' }));
+    expect(await screen.findByText(/No encontramos una billetera/)).toBeInTheDocument();
+  });
+  it('en el celular ofrece abrirlo en MetaMask, sin # y con los mismos datos', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Android');
+    vi.stubEnv('VITE_PAYMENT_LINK_BASE', 'https://app.micopay.com.mx');
+    await pagar({ ...cobro, pagos: [] });
+    const abrir = (await screen.findByRole('link', { name: 'Pagar con MetaMask' })).getAttribute('href')!;
+    expect(abrir).toMatch(/^https:\/\/link\.metamask\.io\/dapp\/app\.micopay\.com\.mx\/p\?/);
+    expect(abrir).not.toContain('#');
+    const { default: worker } = await import('../../web/worker.js' as string) as { default: { fetch: (r: Request, e: object) => Promise<Response> } };
+    const x = await worker.fetch(new Request(`https://${abrir.split('/dapp/')[1]}&otro=1`), {});
+    expect(x.status).toBe(302);
+    const { leerEnlace } = await import('../lib/cctp/enlace');
+    const destino = x.headers.get('location')!;
+    expect(destino.startsWith('/#/pagar?')).toBe(true);
+    expect(destino).not.toContain('otro');
+    expect(leerEnlace(new URLSearchParams(destino.split('?')[1]))).toEqual(cobro);
+  });
   it('un enlace ya pagado lo dice y no deja pagar', async () => {
     await pagar({ ...cobro, pagado: true, pagos: [] });
     expect(await screen.findByText(/ya se pagó/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Aprobar|Conectar/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Continuar|Conectar/ })).toBeNull();
   });
   it('un enlace de una red no se lee en la otra', async () => {
     const q = new URLSearchParams({ id: cobro.id, a: cobro.destino, m: cobro.neto6, de: cobro.usuario });
@@ -501,7 +593,7 @@ describe('la billetera no compartio la red', () => {
     vi.doMock('../lib/cctp/billeteraEvm', async (real) => ({ ...(await real<object>()), useConectada: () => conectada, useOpciones: () => [], buscarBilleteras: () => {} }));
     const { Aprobar } = await import('../components/otraRed/piezas');
     const { useMonto } = await import('../lib/cctp/useEnvio');
-    const Prueba = () => <Aprobar neto6={1_000_000n} llegaA="x" monto={useMonto(1_000_000n)} envio={{ firma: null }} onEnviar={() => {}} />;
+    const Prueba = () => <Aprobar neto6={1_000_000n} recibe="x" monto={useMonto(1_000_000n)} envio={{ firma: null, total6: null }} onEnviar={() => {}} />;
     render(<Prueba />);
   }
   const cuenta = '0x617BAcF3Ef38B1591220BFfdb031d09855A3E476';
@@ -509,7 +601,6 @@ describe('la billetera no compartio la red', () => {
     await pintar({ nombre: 'MetaMask', cuenta, saldos: { base: 3_000_000n, ethereum: 0n }, redes: ['ethereum'] });
     expect(screen.getByRole('alert')).toHaveTextContent('Tienes 3.00 USDC, pero falta activar Base Sepolia');
     expect(screen.getByTestId('activar-red')).toHaveTextContent('84532');
-    expect(screen.getByDisplayValue('base')).toBeDisabled();
     expect(screen.queryByText(/no tiene suficiente USDC/)).toBeNull();
   });
   it('un saldo que no se pudo leer no se presenta como que no alcanza', async () => {
@@ -557,5 +648,23 @@ describe('un envio que ya llego', () => {
     render(<EnCamino i={i as never} envio={{ estado: 'quemado' }} texto="Listo" llegada="En tu cuenta" salir="" e={{ reintentar: async () => {} }} />);
     expect(screen.getByTestId('en-camino').textContent).not.toContain('hourglass_top');
     expect(screen.getByRole('status')).toHaveTextContent('Listo');
+  });
+});
+
+describe('la red que se propone', () => {
+  const con = async (c: object, neto = 1_000_000n, sin: string[] = []) => {
+    const { proponerRed } = await import('../lib/cctp/useEnvio');
+    return proponerRed({ nombre: 'x', cuenta: '0x1', saldos: {}, ...c } as never, neto, { base: 1, arbitrum: 1, polygon: 0, avalanche: 0, ethereum: 1 }, new Set(sin) as never);
+  };
+  it('cubre monto, comision y gas', async () => {
+    // Justo el monto no alcanza donde hay comision.
+    expect(await con({ saldos: { base: 1_000_000n, polygon: 1_000_000n } })).toBe('polygon');
+    expect(await con({ saldos: { base: 5_000_000n, arbitrum: 5_000_000n }, gas: { base: false, arbitrum: true } })).toBe('arbitrum');
+    expect(await con({ saldos: { base: 5_000_000n }, gas: { base: false } })).toBe('base');
+    expect(await con({ saldos: { base: 0n } })).toBeNull();
+  });
+  it('no decide mientras una anterior no conteste', async () => {
+    expect(await con({ saldos: { arbitrum: 5_000_000n }, pendientes: ['base'] })).toBeNull();
+    expect(await con({ saldos: { arbitrum: 5_000_000n }, pendientes: ['ethereum'] })).toBe('arbitrum');
   });
 });

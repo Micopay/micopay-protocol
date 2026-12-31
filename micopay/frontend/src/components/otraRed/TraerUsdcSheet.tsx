@@ -9,9 +9,9 @@ import { useEnvio, useMonto } from '../../lib/cctp/useEnvio';
 import { useSeguimiento } from '../../lib/cctp/useSeguimiento';
 import { ensureTrustline } from '../../services/payment';
 import { getActiveTrades, getEscrowAssetRate } from '../../services/api';
-import { Aprobar, EnCamino, Firmando, PorRevisar } from './piezas';
+import { Aprobar, EnCamino, FaltaPagar, Firmando, PorRevisar } from './piezas';
 import { Aviso } from './piezas-base';
-import { corta, pago7, tengo7 } from './formato';
+import { pago7, tengo7 } from './formato';
 
 /* Traer USDC para un retiro. Orden: comprobar todo → pedir las firmas → esperar
    → ofrecer el bloqueo. El bloqueo nunca se dispara solo: crear la operacion
@@ -50,17 +50,20 @@ export default function TraerUsdcSheet(p: TraerUsdcSheetProps) {
   const falta = revision ? faltante6(revision.total7, revision.cuenta.usdc7) : 0n;
   const monto = useMonto(falta);
 
-  const revisar = useCallback(async () => {
+  const revisar = useCallback(async (): Promise<Revision | null> => {
     setError(null);
     try {
       const [cuenta, { rate }, abiertas] = await Promise.all([leerCuenta(destino), getEscrowAssetRate('USDC'), getActiveTrades(token)]);
-      setRevision({
+      const r = {
         cuenta,
         total7: totalEscrow7({ ...retiro, rate }),
         operacionAbierta: abiertas.some((o) => o.seller_id === retiro.merchantId || o.buyer_id === retiro.merchantId),
-      });
+      };
+      setRevision(r);
+      return r;
     } catch {
       setError(t('otraRed.errAccount'));
+      return null;
     }
   }, [destino, token, retiro.merchantId, retiro.amountMxn, retiro.providerFeeMxn, retiro.platformFeeMxn, setError, t]);
 
@@ -118,7 +121,8 @@ export default function TraerUsdcSheet(p: TraerUsdcSheetProps) {
     return (
       <Aprobar
         neto6={falta}
-        llegaA={`${t('otraRed.yourAccount')} ${corta(destino)}`}
+        tipo="traer"
+        recibe={t('otraRed.yourAccount')}
         nota={t('otraRed.marginNote')}
         monto={monto}
         envio={envio}
@@ -130,8 +134,22 @@ export default function TraerUsdcSheet(p: TraerUsdcSheetProps) {
     );
   };
 
+  /** Autorizado para ESTE retiro. Uno de otro monto o agente se descarta al empezar de nuevo. */
+  const autorizado = guardada?.paso === 'autorizado' && guardada.destino === destino
+    && guardada.retiro.merchantId === retiro.merchantId && guardada.retiro.amountMxn === retiro.amountMxn ? guardada : null;
+  /** Entre los dos pasos pudo cambiar la tasa o abrirse una operacion. */
+  const antes = async (): Promise<string | null> => {
+    const i = retiroPendiente.leer();
+    const r = await revisar();
+    if (!r || !i) return t('otraRed.errAccount');
+    if (r.operacionAbierta) return t('otraRed.openTrade');
+    return faltante6(r.total7, r.cuenta.usdc7) > BigInt(i.amount) - BigInt(i.maxFee) ? t('otraRed.rateMoved') : null;
+  };
+
   const contenido = () => {
-    if (envio.reintentando) return <Firmando firma={envio.firma} />;
+    if (envio.reintentando || (envio.firma && guardada?.paso === 'autorizado')) return <Firmando {...envio} tipo="traer" />;
+    if (envio.comprobando) return <p role="status">{t('otraRed.loading')}</p>;
+    if (envio.porPagar && autorizado) return <FaltaPagar i={autorizado} tipo="traer" onPagar={() => void envio.pagar(antes)} onCambiar={envio.reiniciar} />;
     if (intencion?.paso === 'enviado') {
       return (
         <EnCamino

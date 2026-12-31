@@ -36,7 +36,9 @@ test('pasa solo las rutas conocidas, con la IP real y su red, y aguanta que el s
     assert.equal((await app.inject({ url: mala })).statusCode, 404, mala);
   }
   for (const mala of [`/cctp/avisos/${ID}`, `/cctp/cobros/${ID}`, '/cctp/health']) assert.equal((await app.inject({ method: 'POST', url: mala, payload: {} })).statusCode, 404, mala);
+  assert.equal((await app.inject({ url: `/cctp/anuncios/${ID}` })).statusCode, 404);
   assert.equal(s.vistas.length, 1);
+  assert.equal((await app.inject({ method: 'POST', url: `/cctp/anuncios/${ID}`, payload: {} })).statusCode, 201);
   assert.equal((await app.inject({ url: `/cctp/condiciones/${G}` })).statusCode, 201);
   await s.cerrar();
   assert.equal((await app.inject({ url: '/cctp/health' })).statusCode, 503);

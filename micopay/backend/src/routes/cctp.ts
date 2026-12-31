@@ -10,7 +10,7 @@ import { authMiddleware } from '../middleware/auth.middleware.js';
  * Crear un enlace de pago exige sesion, y el nombre y la cuenta salen de la base:
  * nadie puede pedir dinero con el nombre de otro. `/avisos` no se expone.
  */
-const RUTA = /^\/(health|condiciones\/G[A-Z2-7]{55}|envios(\/0x[0-9a-f]{32})?|cobros\/0x[0-9a-f]{32})$/;
+const RUTA = /^\/(health|condiciones\/G[A-Z2-7]{55}|envios(\/0x[0-9a-f]{32})?|anuncios(\/0x[0-9a-f]{32})?|cobros\/0x[0-9a-f]{32})$/;
 
 export interface OpcionesCctp {
   /** `STELLAR_NETWORK` de este backend: el servicio rechaza si es de otra red. */
@@ -58,7 +58,7 @@ export function cctpRoutes(upstream: string, { red, auth = authMiddleware as pre
       bodyLimit: 4096,
       handler: async (request, reply) => {
         const ruta = `/${(request.params as { '*': string })['*']}`;
-        if (!RUTA.test(ruta) || (request.method === 'POST' && ruta !== '/envios')) return reply.status(404).send({ error: 'no-existe' });
+        if (!RUTA.test(ruta) || (request.method === 'POST') !== (ruta === '/envios' || ruta.startsWith('/anuncios'))) return reply.status(404).send({ error: 'no-existe' });
         const { codigo, datos } = await pasar(ruta, request.method, request.ip, request.body);
         return reply.status(codigo).header('cache-control', 'no-store').send(datos);
       },

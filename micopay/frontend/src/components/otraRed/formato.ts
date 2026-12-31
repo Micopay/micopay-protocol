@@ -8,4 +8,6 @@ export const tengo7 = (n: bigint) => tengo6(n / 10n);
 export const pago6 = (n: bigint) => mostrar(Math.ceil(Number(n) / 1e4) / 100);
 export const pago7 = (n: bigint) => pago6((n + 9n) / 10n);
 export const comision6 = (n: bigint) => mostrar(Number(n) / 1e6, 4);
+/** Exacto, como lo muestra la billetera: si no coinciden, la persona desconfia. */
+export const exacto6 = (n: bigint) => mostrar(Number(n) / 1e6, 6);
 export const corta = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;

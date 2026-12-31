@@ -24,7 +24,7 @@ const servidor = createServer(async (req, res) => {
 await new Promise<void>((r) => servidor.listen(0, '127.0.0.1', r));
 process.env.RPC_BASE = `http://127.0.0.1:${(servidor.address() as { port: number }).port}`;
 const { REDES, STELLAR, TOKEN_MESSENGER } = await import('../src/redes.js');
-const { ErrorEnvio, messengerAbi, quemar } = await import('../src/quema.js');
+const { ErrorEnvio, autorizar, messengerAbi, quemar } = await import('../src/quema.js');
 const { contratoABytes32 } = await import('../src/mensaje.js');
 const red = REDES.base;
 
@@ -149,5 +149,22 @@ test('sin gas para las dos firmas se detiene antes de pedirlas', async () => {
   await assert.rejects(otraVez(), (e) => e instanceof ErrorEnvio && e.codigo === 'sin-gas');
   c.gas = 10n ** 18n;
   assert.deepEqual([c.quemas, firmadas], [0, []]);
+});
+test('en dos pasos: autorizar deja el monto exacto, no lo pide dos veces, y el pago usa ese permiso', async () => {
+  await dejarPendiente();
+  c.permiso = 10n ** 30n;
+  await autorizar(red, wallet, E1.amount);
+  await autorizar(red, wallet, E1.amount);
+  assert.deepEqual([c.permiso, firmadas], [E1.amount, ['permiso']]);
+  await otraVez();
+  assert.deepEqual([c.quemas, firmadas], [1, ['permiso', 'quema']]);
+  c.limite = 5n;
+  await assert.rejects(autorizar(red, wallet, E1.amount), (e) => e instanceof ErrorEnvio && e.codigo === 'permiso-distinto');
+});
+test('dos navegadores con el mismo envio: aunque los dos paguen, sale uno', async () => {
+  const entrar = await dejarPendiente();
+  await autorizar(red, wallet, E1.amount);
+  await Promise.all([otraVez(), Promise.resolve().then(entrar)]).catch((e) => assert.equal((e as { codigo?: string }).codigo, 'envio-fallo'));
+  assert.equal(c.quemas, 1);
 });
 test.after(() => { servidor.closeAllConnections(); servidor.close(); });

@@ -26,6 +26,8 @@ export const cadena = (red: Red) => defineChain({
 
 export const cliente = (red: Red): PublicClient => createPublicClient({
   chain: cadena(red),
+  // Por defecto viem pregunta cada 4 s: en estas redes la confirmacion llega antes.
+  pollingInterval: 1000,
   transport: red.respaldo
     ? fallback([red.rpc, red.respaldo].map((u) => http(u, { timeout: 10_000, retryCount: 0 })), { retryCount: 1 })
     : http(red.rpc, { timeout: 10_000, retryCount: 2 }),
@@ -95,6 +97,46 @@ export async function revisarOrigen(red: Red, cuenta: Address, amount: bigint, p
 /** Sin hash: se va a pedir esa firma. Con hash: ya se envio. Sirve para guardar el avance antes de cada firma. */
 export type Aviso = (paso: 'permiso' | 'quema', hash?: Hash) => void;
 
+/** Cuanto puede tomar Circle de esa cuenta. */
+export const leerPermiso = (red: Red, cuenta: Address, pub = cliente(red)): Promise<bigint> =>
+  pub.readContract({ address: red.usdc, abi: erc20Abi, functionName: 'allowance', args: [cuenta, TOKEN_MESSENGER] });
+
+/** Le alcanza el gas para las dos firmas. */
+export async function gasAlcanza(red: Red, cuenta: Address, pub = cliente(red)): Promise<boolean> {
+  const [gas, precio] = await Promise.all([pub.getBalance({ address: cuenta }), pub.getGasPrice()]);
+  return gas >= precio * gasDe(red, true);
+}
+
+/** Limite que dejo un permiso, segun su recibo: la billetera permite cambiarlo. */
+const limitePuesto = (red: Red, logs: Log[]) =>
+  parseEventLogs({ abi: erc20Abi, eventName: 'Approval', logs: logs.filter((l) => l.address.toLowerCase() === red.usdc.toLowerCase()) })
+    .filter((l) => l.args.spender.toLowerCase() === TOKEN_MESSENGER.toLowerCase()).at(-1)?.args.value;
+
+/**
+ * Primera firma: permiso por el monto EXACTO, y nada mas. Termina cuando la red ya lo
+ * muestra. Si ya estaba, no pide nada.
+ */
+export async function autorizar(red: Red, wallet: WalletClient, amount: bigint, avisar: Aviso = () => {}): Promise<void> {
+  const pub = cliente(red);
+  const account = wallet.account;
+  if (!account) throw new Error('La billetera no tiene cuenta');
+  const falta = (await leerPermiso(red, account.address, pub)) !== amount;
+  await revisarOrigen(red, account.address, amount, pub, falta);
+  if (!falta) return;
+  avisar('permiso');
+  const h = await wallet.writeContract({ account, chain: cadena(red), address: red.usdc, abi: erc20Abi, functionName: 'approve', args: [TOKEN_MESSENGER, amount] });
+  avisar('permiso', h);
+  const r = await pub.waitForTransactionReceipt({ hash: h });
+  if (r.status !== 'success') throw new ErrorEnvio('permiso-fallo', 'El permiso fallo');
+  if (limitePuesto(red, r.logs) !== amount) throw new ErrorEnvio('permiso-distinto', 'El permiso quedo por otro monto');
+  // Detras de un RPC publico hay varios nodos: que no lo desmienta el siguiente.
+  for (let i = 0; i < 15; i++) {
+    if ((await leerPermiso(red, account.address, pub).catch(() => null)) === amount) return;
+    await new Promise((s) => setTimeout(s, 1000));
+  }
+  throw new ErrorEnvio('rpc', `El RPC de ${red.nombre} va atrasado`);
+}
+
 /**
  * Permiso por el monto exacto y quema.
  *
@@ -111,23 +153,23 @@ export async function quemar(red: Red, wallet: WalletClient, e: Envio, avisar: A
   const pub = cliente(red);
   const account = wallet.account;
   if (!account) throw new Error('La billetera no tiene cuenta');
-  if (reintento) {
-    const previa = await buscarQuema(red, account.address, e.destino, e.id, reintento.desdeBloque);
-    if (previa) return previa;
-  }
-  const permiso = await pub.readContract({ address: red.usdc, abi: erc20Abi, functionName: 'allowance', args: [account.address, TOKEN_MESSENGER] });
-  const pedirPermiso = reintento ? permiso !== e.amount : permiso < e.amount;
-  await revisarOrigen(red, account.address, e.amount, pub, pedirPermiso);
   const chain = cadena(red);
-  if (pedirPermiso) {
-    avisar('permiso');
-    const h = await wallet.writeContract({ account, chain, address: red.usdc, abi: erc20Abi, functionName: 'approve', args: [TOKEN_MESSENGER, e.amount] });
-    avisar('permiso', h);
-    const r = await pub.waitForTransactionReceipt({ hash: h, confirmations: 2 });
-    if (r.status !== 'success') throw new ErrorEnvio('permiso-fallo', 'El permiso fallo');
-    if (reintento) {
-      const previa = await buscarHastaPermiso(red, account.address, e, reintento.desdeBloque, { tx: r.transactionHash, bloque: r.blockNumber });
-      if (previa) return previa;
+  if (!reintento) await autorizar(red, wallet, e.amount, avisar);
+  else {
+    // A la vez: si la primera entra en medio, gasta el permiso y la segunda falla sin mover dinero.
+    const [previa, permiso] = await Promise.all([
+      buscarQuema(red, account.address, e.destino, e.id, reintento.desdeBloque), leerPermiso(red, account.address, pub),
+    ]);
+    if (previa) return previa;
+    await revisarOrigen(red, account.address, e.amount, pub, permiso !== e.amount);
+    if (permiso !== e.amount) {
+      avisar('permiso');
+      const h = await wallet.writeContract({ account, chain, address: red.usdc, abi: erc20Abi, functionName: 'approve', args: [TOKEN_MESSENGER, e.amount] });
+      avisar('permiso', h);
+      const r = await pub.waitForTransactionReceipt({ hash: h, confirmations: 2 });
+      if (r.status !== 'success') throw new ErrorEnvio('permiso-fallo', 'El permiso fallo');
+      const primera = await buscarHastaPermiso(red, account.address, e, reintento.desdeBloque, { tx: r.transactionHash, bloque: r.blockNumber });
+      if (primera) return primera;
     }
   }
   avisar('quema');

@@ -38,6 +38,20 @@ export interface Envio {
   entregado?: number;
   aviso?: 'pendiente' | 'enviado';
 }
+/**
+ * Lo que la app avisa ANTES de pedir cada firma. Aparta el enlace mientras tanto, y si
+ * la pagina se cierra despues de firmar, el servicio busca la quema y la entrega.
+ * Se guarda junto a los envios con `a_` antes del id.
+ */
+export interface Anuncio {
+  id: string; anuncio: true; gancho: Hex; red: ClaveRed; cuenta: string; destino: string;
+  amount: string; maxFee: string; desdeBloque: string;
+  paso: 'permiso' | 'quema';
+  /** Alguna vez se pidio la quema: aunque despues se cancele, se sigue buscando. */
+  pedida?: boolean;
+  cancelado?: boolean;
+  creado: number; visto: number; proximo?: number;
+}
 /** Un enlace de pago: a que cuenta va y cuanto se pidio (6 decimales). */
 export interface Cobro { id: Hex; destino: string; neto6: string; usuario: string; creado: number }
 
@@ -51,6 +65,8 @@ export interface Cadenas {
   /** false = la cuenta no puede recibir. Si no se pudo comprobar, lanza. */
   puedeRecibir(destino: string, monto7: bigint): Promise<boolean>;
   entregar(a: Atestado, intento: number): Promise<{ hash: string | null }>;
+  /** La quema de ese id en los bloques recientes. null = no esta todavia. */
+  buscar(red: ClaveRed, cuenta: string, destino: string, id: Hex, desdeBloque: bigint): Promise<Hash | null>;
   /** Lanza si el RPC no contesta, es de otra red o perdio la ruta a Stellar. */
   revisarRed(red: ClaveRed): Promise<void>;
   /** XLM que el servicio puede gastar. */
@@ -83,6 +99,10 @@ const MINUTO = 60_000;
 const HORA = 60 * MINUTO;
 const DIA = 24 * HORA;
 
+/** Cuanto aparta un enlace quien solo pidio el permiso, y quien ya pidio la quema. */
+const APARTADO_MS = { permiso: 10 * MINUTO, quema: 30 * MINUTO } as const;
+const MAX_ANUNCIOS_HORA = 500;
+
 const COMPROBADOS: readonly Estado[] = ['quemado', 'atestado', 'llego', 'accion', 'espera'];
 const comprobado = (e: Envio) => COMPROBADOS.includes(e.estado);
 const idDe = (e: Envio) => e.gancho ?? (e.id as Hex);
@@ -98,7 +118,12 @@ const error = (codigo: number, e: string) => r(codigo, { error: e });
 
 export async function crearMotor(almacen: Almacen, cadenas: Cadenas, cfg: Config) {
   const ahora = cfg.ahora ?? Date.now;
-  const envios = await almacen.cargar<Envio>('envios');
+  const anuncios = new Map<Hex, Anuncio>();
+  const envios = new Map<string, Envio>();
+  for (const [clave, x] of await almacen.cargar<Envio | Anuncio>('envios')) {
+    if (!('anuncio' in x)) envios.set(clave, x);
+    else if (ahora() - x.visto < 7 * DIA) anuncios.set(x.gancho, { ...x, proximo: undefined });
+  }
   const cobros = await almacen.cargar<Cobro>('cobros');
   // Versiones anteriores cerraban estos por error; se revisan igual que uno nuevo.
   for (const e of envios.values()) {
@@ -194,7 +219,9 @@ export async function crearMotor(almacen: Almacen, cadenas: Cadenas, cfg: Config
   }
 
   const porIp = new Map<string, number[]>();
-  function permitido(ip: string): boolean {
+  /** `ip` null: lo encontro el propio servicio. */
+  function permitido(ip: string | null): boolean {
+    if (ip === null) return true;
     const t0 = ahora();
     for (const [k, v] of porIp) if (t0 - v[v.length - 1]! >= HORA) porIp.delete(k);
     const recientes = (porIp.get(ip) ?? []).filter((t) => t0 - t < HORA);
@@ -205,12 +232,14 @@ export async function crearMotor(almacen: Almacen, cadenas: Cadenas, cfg: Config
   }
 
   const destinoPermitido = (g: string) => cfg.destinos === null || cfg.destinos.has(g);
-  const enlaceDe = (e: Envio) => e.cobro ?? [...cobros.values()].find((c) => c.destino === e.destino && c.id.slice(0, LARGO_MARCA) === idDe(e).slice(0, LARGO_MARCA))?.id;
+  const cobroDe = (destino: string, id: Hex) => [...cobros.values()].find((c) => c.destino === destino && c.id.slice(0, LARGO_MARCA) === id.slice(0, LARGO_MARCA));
+  const enlaceDe = (e: Envio) => e.cobro ?? cobroDe(e.destino, idDe(e))?.id;
 
   /** Comprobar en el momento cuesta una consulta al RPC: con limite, para que nadie lo agote. */
   let recientes: { ip: string; t: number }[] = [];
-  async function comprobar(red: ClaveRed, tx: Hash, destino: string, id: Hex, ip: string): Promise<Recibo | null> {
+  async function comprobar(red: ClaveRed, tx: Hash, destino: string, id: Hex, ip: string | null): Promise<Recibo | null> {
     recientes = recientes.filter((x) => ahora() - x.t < MINUTO);
+    if (ip === null) { const x = await cadenas.recibo(red, tx, destino, id); return buena(x) ? x : null; }
     if (recientes.length >= MAX_COMPROBAR || recientes.filter((x) => x.ip === ip).length >= MAX_COMPROBAR_IP) return null;
     recientes.push({ ip, t: ahora() });
     const x = await cadenas.recibo(red, tx, destino, id).catch(() => null);
@@ -222,13 +251,27 @@ export async function crearMotor(almacen: Almacen, cadenas: Cadenas, cfg: Config
     // Sin el id de cada envio, y solo los comprobados en su red: registrar uno no prueba nada.
     const suyos = [...envios.values()].filter((e) => comprobado(e) && enlaceDe(e) === c.id);
     const pagado = suyos.reduce((s, e) => s + (e.minimo6 ? BigInt(e.minimo6) : BigInt(e.neto7 ?? 0) / 10n), 0n) >= BigInt(c.neto6);
-    return { ...c, red: cfg.red, pagado, pagos: suyos.map(({ red, tx, estado, stellarTx, neto7 }) => ({ red, tx, estado, stellarTx, neto7 })) };
+    return { ...c, red: cfg.red, pagado, enProceso: !pagado && delCobro(c).some(aparta), pagos: suyos.map(({ red, tx, estado, stellarTx, neto7 }) => ({ red, tx, estado, stellarTx, neto7 })) };
+  }
+
+  /** Su quema ya se comprobo: el envio dice el resto. */
+  const cumplido = (a: Anuncio) => [...envios.values()].some((e) => comprobado(e) && idDe(e) === a.gancho);
+  const aparta = (a: Anuncio) => ahora() - a.visto < APARTADO_MS[a.paso];
+  const delCobro = (c: Cobro) => [...anuncios.values()].filter((a) => !a.cancelado && cobroDe(a.destino, a.gancho) === c && !cumplido(a));
+  const anunciosPorIp = new Map<string, number[]>();
+  function cabeAnuncio(ip: string): boolean {
+    const t0 = ahora();
+    for (const [k, v] of anunciosPorIp) if (t0 - v[v.length - 1]! >= HORA) anunciosPorIp.delete(k);
+    const suyos = (anunciosPorIp.get(ip) ?? []).filter((t) => t0 - t < HORA);
+    if (suyos.length >= MAX_IP_HORA || [...anuncios.values()].filter((a) => t0 - a.creado < HORA).length >= MAX_ANUNCIOS_HORA) return false;
+    anunciosPorIp.set(ip, [...suyos, t0]);
+    return true;
   }
 
   /** Dos altas del mismo id a la vez no deben pisarse. */
   const registrando = new Map<string, Promise<Respuesta>>();
   /** Responde siempre por la quema de ESE hash, no por la primera que uso el id. */
-  async function registrar(b: Record<string, unknown>, ip: string): Promise<Respuesta> {
+  async function registrar(b: Record<string, unknown>, ip: string | null): Promise<Respuesta> {
     const [id, tx, red, destino] = [b.id as Hex, b.tx as Hash, b.red as ClaveRed, b.destino as string];
     const mismos = [...envios.values()].filter((e) => idDe(e) === id);
     const iguales = mismos.filter((e) => e.red === red && e.destino === destino);
@@ -255,16 +298,73 @@ export async function crearMotor(almacen: Almacen, cadenas: Cadenas, cfg: Config
     return r(201, verEnvio(await anotarOtra(red, destino, id, tx, x)));
   }
 
+  function registrarEnTurno(b: Record<string, unknown>, ip: string | null): Promise<Respuesta> {
+    const id = String(b.id);
+    const turno = (registrando.get(id) ?? Promise.resolve()).catch(() => {}).then(() => registrar(b, ip));
+    registrando.set(id, turno);
+    return turno.finally(() => { if (registrando.get(id) === turno) registrando.delete(id); });
+  }
+
+  /** Se firmo y nadie registro el hash: se busca, y sigue como cualquier otro envio. */
+  async function buscarAnunciado(a: Anuncio): Promise<void> {
+    const edad = ahora() - a.visto;
+    a.proximo = ahora() + (edad < 5 * MINUTO ? 10_000 : Math.min(edad / 10, 30 * MINUTO));
+    const tx = await cadenas.buscar(a.red, a.cuenta, a.destino, a.gancho, BigInt(a.desdeBloque));
+    if (tx) await registrarEnTurno({ id: a.gancho, tx, red: a.red, destino: a.destino }, null);
+  }
+
   return {
+    /**
+     * Antes de cada firma. Entre la revision y el alta no hay ninguna espera: dos
+     * personas a la vez no pueden apartar el mismo enlace.
+     */
+    async anunciar(b: Record<string, unknown> | null, ip: string): Promise<Respuesta> {
+      const valido = b && /^0x[0-9a-f]{32}$/.test(String(b.id)) && /^0x[0-9a-fA-F]{40}$/.test(String(b.cuenta))
+        && cfg.redes.includes(b.red as ClaveRed) && StrKey.isValidEd25519PublicKey(String(b.destino))
+        && [b.amount, b.maxFee, b.desdeBloque].every((x) => /^\d{1,15}$/.test(String(x)))
+        && BigInt(String(b.amount)) - BigInt(String(b.maxFee)) >= MINIMO6 && (b.paso === 'permiso' || b.paso === 'quema');
+      if (!valido) return error(400, 'datos-invalidos');
+      const [id, red, destino, cuenta, paso] = [b.id as Hex, b.red as ClaveRed, String(b.destino), String(b.cuenta).toLowerCase(), b.paso as Anuncio['paso']];
+      const [amount, maxFee] = [String(b.amount), String(b.maxFee)];
+      if (!destinoPermitido(destino)) return error(403, 'destino-no-permitido');
+      const previo = anuncios.get(id);
+      if (previo && (previo.red !== red || previo.destino !== destino || previo.cuenta !== cuenta || previo.amount !== amount || previo.maxFee !== maxFee)) return error(409, 'id-en-uso');
+      const cobro = cobroDe(destino, id);
+      if (cobro) {
+        if (verCobro(cobro).pagado) return error(409, 'pagado');
+        const otros = delCobro(cobro).filter((a) => a.gancho !== id);
+        // La misma billetera desde otro navegador: sigue con el MISMO envio, que no se puede cobrar dos veces.
+        const suyo = previo ? undefined : otros.find((a) => a.cuenta === cuenta && a.red === red && ahora() - a.visto < DIA);
+        if (suyo) return r(200, { adoptar: { id: suyo.gancho, amount: suyo.amount, maxFee: suyo.maxFee, desdeBloque: suyo.desdeBloque, paso: suyo.pedida ? 'quema' : 'permiso' } });
+        if (otros.some(aparta)) return error(409, 'en-proceso');
+      }
+      if (!previo && !cabeAnuncio(ip)) return error(429, 'limite');
+      const a: Anuncio = {
+        id: `a_${id}`, anuncio: true, gancho: id, red, cuenta, destino, amount, maxFee, desdeBloque: previo?.desdeBloque ?? String(b.desdeBloque),
+        paso, pedida: previo?.pedida || paso === 'quema' || undefined, creado: previo?.creado ?? ahora(), visto: ahora(),
+        // Que haya tiempo de firmar antes de la primera busqueda.
+        proximo: ahora() + 15_000,
+      };
+      anuncios.set(id, a);
+      // Sin guardarlo no se firma: un reinicio del servicio lo perderia.
+      try { await almacen.guardar('envios', a); } catch (x) { if (previo) anuncios.set(id, previo); else anuncios.delete(id); throw x; }
+      return r(previo ? 200 : 201, { ok: true });
+    },
+    /** La persona dijo que no antes de pagar, o cambio de red: el enlace queda libre. */
+    async cancelarAnuncio(id: string): Promise<Respuesta> {
+      const a = anuncios.get(id as Hex);
+      if (!a) return error(404, 'no-existe');
+      if (a.paso === 'quema') return error(409, 'en-proceso');
+      a.cancelado = true;
+      await almacen.guardar('envios', a);
+      return r(200, { ok: true });
+    },
     async registrarEnvio(b: Record<string, unknown> | null, ip: string): Promise<Respuesta> {
       const valido = b && /^0x[0-9a-f]{32}$/.test(String(b.id)) && /^0x[0-9a-f]{64}$/.test(String(b.tx))
         && cfg.redes.includes(b.red as ClaveRed) && StrKey.isValidEd25519PublicKey(String(b.destino));
       if (!valido) return error(400, 'datos-invalidos');
       if (!destinoPermitido(String(b.destino))) return error(403, 'destino-no-permitido');
-      const id = String(b.id);
-      const turno = (registrando.get(id) ?? Promise.resolve()).catch(() => {}).then(() => registrar(b, ip));
-      registrando.set(id, turno);
-      try { return await turno; } finally { if (registrando.get(id) === turno) registrando.delete(id); }
+      return registrarEnTurno(b, ip);
     },
     verEnvio(id: string): Respuesta {
       const e = envios.get(id);
@@ -347,6 +447,11 @@ export async function crearMotor(almacen: Almacen, cadenas: Cadenas, cfg: Config
         // Primero los mas nuevos: los viejos sin recibo casi nunca aparecen.
         const suyos = [...envios.values()].filter((e) => e.red === red && e.estado === 'esperando' && toca(e));
         for (const e of suyos.sort((a, b) => (b.visto ?? b.creado) - (a.visto ?? a.creado))) { if (ahora() > fin) break; await intentar(e, revisarRecibo); }
+        const buscados = [...anuncios.values()].filter((a) => a.red === red && a.pedida && ahora() - a.visto < DIA && (a.proximo ?? 0) <= ahora() && !cumplido(a));
+        for (const a of buscados.sort((x, y) => y.visto - x.visto)) {
+          if (ahora() > fin) break;
+          await buscarAnunciado(a).catch((x: Error) => console.error(`${a.gancho.slice(0, 10)}: ${x.message.split('\n')[0]}`));
+        }
       }));
       for (const e of [...envios.values()]) if (comprobado(e) && e.estado !== 'llego' && toca(e)) await intentar(e, avanzar);
     },

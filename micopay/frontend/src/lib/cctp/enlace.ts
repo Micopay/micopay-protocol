@@ -4,7 +4,7 @@ import type { Cobro } from './servicio';
 
 /**
  * El enlace de pago. La cuenta y el monto van DENTRO del enlace (despues del #,
- * que no llega a ningun servidor) y se comparan con lo que dice el servicio: si
+ * que el navegador no manda al abrirlo) y se comparan con lo que dice el servicio: si
  * alguien cambia uno de los dos, la pagina de pago se detiene.
  */
 export function armarEnlace(c: Cobro): string {
@@ -12,6 +12,15 @@ export function armarEnlace(c: Cobro): string {
     ?? `${window.location.origin}${window.location.pathname.replace(/\/$/, '')}`;
   return `${base}/#/pagar?${new URLSearchParams({ id: c.id, a: c.destino, m: c.neto6, de: c.usuario, ...(IS_PUBLIC ? { n: 'public' } : {}) })}`;
 }
+
+/**
+ * El mismo cobro, abierto en el navegador de MetaMask. Sin `#`: el telefono puede pasar
+ * antes por la pagina de MetaMask, y ahi se pierde. `web/worker.js` lo regresa a `/#/pagar`.
+ * Va sin codificar y sin `https://`, como lo lee la app. La cuenta y el monto si llegan al
+ * servidor por este camino.
+ */
+export const enlaceMetaMask = (c: Cobro): string =>
+  `https://link.metamask.io/dapp/${armarEnlace(c).replace(/^https?:\/\//, '').replace('/#/pagar?', '/p?')}`;
 
 export function leerEnlace(q: URLSearchParams): Cobro | null {
   const [id, destino, neto6, usuario] = ['id', 'a', 'm', 'de'].map((k) => q.get(k) ?? '') as [string, string, string, string];
