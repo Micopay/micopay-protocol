@@ -123,6 +123,30 @@ the published web app. The payer used MetaMask on a phone.
 - Before opening mainnet to everyone we still need daily limits per account,
   links that expire, automatic alerts, and an external audit.
 
+### Where this goes: CETES at the corner store
+
+The same network that hands out cash can distribute savings. CETES are Mexican
+government bonds, and Etherfuse issues them on Stellar as **stablebonds**: tokens
+that people can hold and transfer. What is missing is a way to reach people who
+live in cash. That is what MicoPay's agents and escrow can provide.
+
+- **Retail distribution.** A customer walks into a corner store (*tiendita*), pays
+  in pesos, and receives CETES in their own Stellar account.
+- **Resale by local shops.** A store buys CETES, resells them in small amounts,
+  and earns a margin. Its inventory can earn yield while it waits to be sold.
+- **Neo exchange houses.** A small business can trade cash, USDC, and CETES from a
+  phone, without building its own technology.
+- **The escrow makes it work between strangers.** The seller's CETES stay locked
+  until the cash handover is confirmed, the same way USDC works today. The
+  contract runs one instance per asset, so CETES would use the same code.
+
+Together with this hackathon's work, the loop would be: **get paid in USDC from
+another network, turn part of it into cash, and save the rest in CETES, at the
+same store.**
+
+**Status: vision, not live.** The app has CETES code, but trading is off on
+mainnet, and there is no CETES escrow yet.
+
 ### New work and what already existed
 
 - **New, since December 14, 2026:** everything in [`cctp/`](./cctp), the payment
