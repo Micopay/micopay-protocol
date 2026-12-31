@@ -51,7 +51,21 @@ the published web app. The payer used MetaMask on a phone.
 
 ### Try it or check it
 
-- **Pay a test link yourself** (test money, no MicoPay account, no Stellar wallet).
+- **Fastest, with real money:** pay 1 USDC from the MetaMask you already use. You
+  need USDC and a little ETH for gas on **Base**. No network setup, no MicoPay
+  account, no Stellar wallet.
+
+  > **Real money:** these links send 1 real USDC to an account owned by our team.
+  > Please pay from **Base**, the only network we have tested with real funds.
+  > Payments cannot be reversed.
+
+  Each link is for a single payment; if it says it was already paid, use the next one:
+  [1](https://app.micopay.com.mx/#/pagar?id=0x4a546a7396b9480223ef34cba765be5b&a=GCBTPHZLU7DGQQOJ2GDT3L2IZEZOA67QY5BHBBSX6M6PSDBD2MQH53TX&m=1000000&de=ericpcprueba&n=public) ·
+  [2](https://app.micopay.com.mx/#/pagar?id=0x6226166f93fc23756d4a27cd9b4737fb&a=GCBTPHZLU7DGQQOJ2GDT3L2IZEZOA67QY5BHBBSX6M6PSDBD2MQH53TX&m=1000000&de=ericpcprueba&n=public) ·
+  [3](https://app.micopay.com.mx/#/pagar?id=0x63c53b0db0a3923417d7463aacd8b71b&a=GCBTPHZLU7DGQQOJ2GDT3L2IZEZOA67QY5BHBBSX6M6PSDBD2MQH53TX&m=1000000&de=ericpcprueba&n=public) ·
+  [4](https://app.micopay.com.mx/#/pagar?id=0xccbcf1fd85bba16e03ecea91997850f7&a=GCBTPHZLU7DGQQOJ2GDT3L2IZEZOA67QY5BHBBSX6M6PSDBD2MQH53TX&m=1000000&de=ericpcprueba&n=public) ·
+  [5](https://app.micopay.com.mx/#/pagar?id=0xec5ce7ead84f17edfd0a405020918e4b&a=GCBTPHZLU7DGQQOJ2GDT3L2IZEZOA67QY5BHBBSX6M6PSDBD2MQH53TX&m=1000000&de=ericpcprueba&n=public)
+- **Free, with test money** (no MicoPay account, no Stellar wallet).
   On a computer, you need MetaMask with Base Sepolia, a little test ETH for gas,
   and test USDC from [faucet.circle.com](https://faucet.circle.com).
   1. Open any of these 0.50 USDC links. Each one is for a single payment; if it
