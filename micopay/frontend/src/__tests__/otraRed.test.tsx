@@ -18,7 +18,6 @@ function encender() {
   vi.stubEnv('VITE_DEFAULT_NETWORK', 'TESTNET');
   vi.stubEnv('VITE_DEV_USDC_ISSUER', CIRCLE);
   vi.stubEnv('VITE_ENABLE_EVM_FUNDING', 'true');
-  vi.stubEnv('VITE_CCTP_SERVICE_URL', 'http://localhost:3010');
 }
 
 /** El servicio de envios: condiciones antes de firmar, y lo demas. */
@@ -247,6 +246,18 @@ describe('hoja de traer USDC', () => {
     expect(await screen.findByRole('button', { name: 'Pedir el envío otra vez' })).toBeInTheDocument();
   });
 
+  it.each([['revertida', 0, true], ['sin-recibo', 0, false], ['sin-recibo', 2 * 3_600_000, true]])('un envio muerto (%s) hacia la cuenta propia se puede descartar', async (detalle, edad, se) => {
+    const { pintar, intencion } = await abrir({ envio: { estado: detalle === 'revertida' ? 'fallo' : 'esperando', detalle } });
+    intencion.retiroPendiente.guardar({ ...base, paso: 'enviado', tx: TX, creado: Date.now() - (edad as number) });
+    pintar();
+    await screen.findByRole('button', { name: 'Pedir el envío otra vez' });
+    const boton = screen.queryByRole('button', { name: /descartarlo/ });
+    expect(boton !== null).toBe(se);
+    if (!boton) return;
+    fireEvent.click(boton);
+    expect(intencion.retiroPendiente.leer()).toBeNull();
+  });
+
   it('al llegar, bloquear es una decision de la persona', async () => {
     const { pintar, intencion, onBloquear } = await abrir({ cuenta: { ...cuenta, usdc7: 114_500_000n } });
     intencion.retiroPendiente.guardar({ ...base, paso: 'llego', creado: Date.now() });
@@ -347,6 +358,14 @@ describe('enlace de pago', () => {
     soltar();
     await waitFor(() => expect(screen.getAllByTestId('en-camino')).toHaveLength(2));
     expect(quemar).toHaveBeenCalledTimes(1);
+  });
+  it('un pago ya enviado se sigue viendo aunque el servicio no conozca el enlace', async () => {
+    encender();
+    const { pagoDe } = await import('../lib/cctp/intencion');
+    pagoDe(cobro.id).guardar({ id: cobro.id, cobro: cobro.id, destino: G, red: 'base', cuenta: '0x617BAcF3Ef38B1591220BFfdb031d09855A3E476', amount: '1000157', maxFee: '157', paso: 'enviado', tx: TX, desdeBloque: '1', creado: 1 });
+    await pagar(null);
+    expect(await screen.findByTestId('en-camino')).toBeInTheDocument();
+    expect(screen.queryByText(/No se movió tu dinero/)).toBeNull();
   });
   it('un enlace ya pagado lo dice y no deja pagar', async () => {
     await pagar({ ...cobro, pagado: true, pagos: [] });

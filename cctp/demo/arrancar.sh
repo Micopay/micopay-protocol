@@ -34,7 +34,7 @@ echo "Servicio de envios en http://localhost:3010"
 CCTP_RED=TESTNET DETRAS_DE_BACKEND=1 npx tsx src/servicio.ts > data/servicio.log 2>&1 &
 echo "App en http://localhost:5181"
 (cd "$RAIZ/micopay/frontend" && env $(grep -h '^VITE_WALLETCONNECT_PROJECT_ID=' .env.testnet) VITE_DEFAULT_NETWORK=TESTNET VITE_API_URL=http://localhost:3002 \
-  VITE_DEV_USDC_ISSUER="$EMISOR" VITE_ENABLE_EVM_FUNDING=true VITE_CCTP_SERVICE_URL=http://localhost:3002/cctp \
+  VITE_DEV_USDC_ISSUER="$EMISOR" VITE_ENABLE_EVM_FUNDING=true \
   npx vite --mode development) > data/web.log 2>&1 &
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 echo "Registros en cctp/data/*.log. Ctrl+C para apagar."

@@ -39,7 +39,7 @@ export default function EnlacePago({ cuenta, token, onConvertir }: { cuenta: str
     setOcupada(true);
     setError(null);
     try { await f(); } catch (e) { setError(e instanceof Error && e.name === 'PaymentError' ? e.message
-      : t(e instanceof ErrorServicio && e.codigo === 'sobre-tope' ? 'otraRed.errLinkLimit' : e instanceof ErrorServicio && e.status === 403 ? 'otraRed.errNotOpen' : 'otraRed.errLink')); } finally { setOcupada(false); }
+      : t(e instanceof ErrorServicio && e.codigo === 'sobre-tope' ? 'otraRed.errLinkLimit' : e instanceof ErrorServicio && e.status === 401 ? 'otraRed.errSession' : e instanceof ErrorServicio && e.status === 403 ? 'otraRed.errNotOpen' : 'otraRed.errLink')); } finally { setOcupada(false); }
   };
 
   if (!estado) return error ? <Aviso>{error}</Aviso> : <p role="status">{t('otraRed.loading')}</p>;

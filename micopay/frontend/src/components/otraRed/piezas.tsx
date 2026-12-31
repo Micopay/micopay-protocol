@@ -31,7 +31,8 @@ function Fila({ nombre, children }: { nombre: string; children: ReactNode }) {
 export function Firmando({ firma }: { firma: ReturnType<typeof useEnvio>['firma'] }) {
   const { t } = useTranslation();
   const conectada = useConectada();
-  if (!conectada) return null;
+  // Se desconecto a media firma: que se sepa que sigue en marcha.
+  if (!conectada) return <p role="status">{t('otraRed.reviewing')}</p>;
   return (
     <div className="space-y-4">
       <p role="status" className="rounded-sm border-2 border-tinta bg-verde-suave p-4 font-bold">
@@ -118,7 +119,14 @@ function Reintentar({ i, e }: { i: EnvioGuardado; e: Reintento }) {
   );
 }
 
-/** Se pidio la firma y no hay rastro. `onDescartar`: solo en envios a la cuenta propia. */
+/** `onDescartar`: solo en envios a la cuenta propia, donde no se le paga dos veces a nadie. */
+function Descartar({ ya, i, onDescartar }: { ya: boolean; i: EnvioGuardado; onDescartar?: () => void }) {
+  const { t } = useTranslation();
+  if (!onDescartar || !(ya || Date.now() - (i.intento ?? i.creado) > DESCARTAR_MS)) return null;
+  return <Button type="button" variant="ghost" block onClick={onDescartar}>{t('otraRed.discard')}</Button>;
+}
+
+/** Se pidio la firma y no hay rastro. */
 export function PorRevisar({ i, e, onDescartar }: {
   i: EnvioGuardado; e: Pick<ReturnType<typeof useEnvio>, 'sinRastro' | 'buscando' | 'buscar'> & Reintento; onDescartar?: () => void;
 }) {
@@ -128,17 +136,15 @@ export function PorRevisar({ i, e, onDescartar }: {
       <p role="status">{t(e.sinRastro ? 'otraRed.notFound' : 'otraRed.reviewing')}</p>
       <Button type="button" variant="ghost" block disabled={e.buscando} onClick={() => void e.buscar()}>{t(e.buscando ? 'otraRed.checking' : 'otraRed.reviewAgain')}</Button>
       {e.sinRastro ? <Reintentar i={i} e={e} /> : null}
-      {e.sinRastro && onDescartar && Date.now() - i.creado > DESCARTAR_MS ? (
-        <Button type="button" variant="ghost" block onClick={onDescartar}>{t('otraRed.discard')}</Button>
-      ) : null}
+      {e.sinRastro ? <Descartar ya={false} i={i} onDescartar={onDescartar} /> : null}
     </div>
   );
 }
 
 /** El envio ya salio: por donde va, cuanto suele tardar y el enlace para verlo. */
-export function EnCamino({ i, envio, texto, llegada, salir, e, accion }: {
+export function EnCamino({ i, envio, texto, llegada, salir, e, accion, onDescartar }: {
   i: EnvioGuardado; envio: EnvioServicio | null; texto: string; llegada: string; salir: string;
-  e: Reintento; accion?: ReactNode;
+  e: Reintento; accion?: ReactNode; onDescartar?: () => void;
 }) {
   const { t } = useTranslation();
   const [ahora, setAhora] = useState(Date.now());
@@ -157,6 +163,7 @@ export function EnCamino({ i, envio, texto, llegada, salir, e, accion }: {
         <p role="alert">{envio?.detalle === 'revertida' ? t('otraRed.errFailed', { network: r.nombre }) : t('otraRed.notFound')}</p>
         {verEnvio}
         <Reintentar i={i} e={e} />
+        <Descartar ya={envio?.detalle === 'revertida'} i={i} onDescartar={onDescartar} />
       </div>
     );
   }

@@ -93,7 +93,7 @@ import { IS_DEMO_MODE } from "./utils/demoMode";
 import { OPEN_TRADE_STATUSES, pickReusableTrade } from "./utils/reusableTrade";
 import { DEFAULT_ESCROW_ASSET_KEY, OTRA_RED_ASSET_KEY, getEscrowAssetOption } from "./constants/escrowAssets";
 import { startPush, PUSH_PERMISSION_GRANTED_EVENT } from "./lib/push";
-import { ACTIVE_NETWORK, IS_TESTNET, PROFILE, enPaginaDePago, redDelEnlace } from "./network/profile";
+import { ACTIVE_NETWORK, IS_TESTNET, PROFILE, enPaginaDePago, readSelectedNetwork, redDelEnlace } from "./network/profile";
 import { useOtraRed } from "./lib/cctp/useOtraRed";
 import { TestnetStripe } from "./components/NetworkSelector";
 import { backendNetworkMismatch } from "./network/backendNetwork";
@@ -283,13 +283,14 @@ function CashoutRoute() {
   const { setActiveAmount, activeAssetKey, setActiveAssetKey, origenFondos, setOrigenFondos } = useAppCtx();
   return (
       <CashoutRequest
-          origen={origenFondos}
+          origen={conOtraRed ? origenFondos : 'saldo'}
           onOrigenChange={conOtraRed ? setOrigenFondos : undefined}
           onBack={() => navigate('/')}
           assetKey={activeAssetKey}
           onAssetChange={setActiveAssetKey}
           onSearch={(amount) => {
             setActiveAmount(amount);
+            if (!conOtraRed) setOrigenFondos('saldo');
             navigate('/map');
           }}
       />
@@ -444,8 +445,9 @@ function ConfirmRoute() {
   const navigate = useNavigate();
   const location = useLocation();
   const { handleOfferSelected, handleDepositOfferSelected, tradeLoading, tradePhase, tradeError, clearTradeError, activeAssetKey, allowNewTrade,
-    activeAmount, setActiveAmount, origenFondos, setOrigenFondos, prepararFirma, sessionUser, devicePublicKey } =
+    activeAmount, setActiveAmount, origenFondos, setOrigenFondos, prepararFirma, sessionUser } =
     useAppCtx();
+  const cuenta = useCuenta();
   const state = location.state as {
     merchantName: string;
     merchantId: string;
@@ -527,11 +529,11 @@ function ConfirmRoute() {
         return ok;
       }}
     />
-    {deOtraRed && trayendo && devicePublicKey && sessionUser?.token ? (
+    {deOtraRed && trayendo && cuenta && sessionUser?.token ? (
       <Suspense fallback={null}>
         <TraerUsdcSheet
           retiro={{ ...state, verEnvio: undefined, providerFeeMxn: state.providerFeeMxn ?? 0, platformFeeMxn: state.platformFeeMxn ?? 0 }}
-          destino={devicePublicKey}
+          destino={cuenta}
           token={sessionUser.token}
           onClose={() => setTrayendo(false)}
           onBloquear={async () => {
@@ -1052,6 +1054,10 @@ function PagarRoute() {
   useLocation(); // un enlace de otra red puede llegar sin salir de esta pagina
   const otra = enPaginaDePago() && redDelEnlace() !== ACTIVE_NETWORK;
   useEffect(() => { if (otra) window.location.reload(); }, [otra]);
+  // Al salir, la app vuelve a la red que eligio la persona y no a la del enlace.
+  useEffect(() => () => {
+    setTimeout(() => { if (!enPaginaDePago() && readSelectedNetwork() !== ACTIVE_NETWORK) window.location.reload(); });
+  }, []);
   if (otra) return null;
   return EVM_FUNDING_ENABLED ? <Suspense fallback={null}><Pagar /></Suspense> : <Navigate to="/" replace />;
 }
@@ -1505,6 +1511,8 @@ function App() {
   const handleLoginSuccess = (user: UserData) => {
     setSessionUser(user);
     writeJSON(USERS_STORAGE_KEY, user);
+    // Sin esto la cuenta no se conocia hasta volver a abrir la app.
+    void keypairExists().then(async (hay) => { if (hay) setDevicePublicKey(await getPublicKey()); }).catch(() => {});
   };
 
   const handleAccountDeleted = () => {

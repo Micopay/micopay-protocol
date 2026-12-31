@@ -46,14 +46,14 @@ export default function Pagar() {
   /** Justo antes de firmar: otra persona pudo pagarlo mientras esta pagina estaba abierta. */
   const antes = async () => {
     const s = await consultarCobro(cobro!.id).catch(() => null);
-    if (!s) return t('otraRed.payOffline');
+    if (!s) return t('otraRed.errService');
     if (!s.pagado) return null;
     setEstado('pagado');
     return t('otraRed.payAlready');
   };
+  const yaPagado = <p role="status" className="rounded-sm border-2 border-tinta bg-verde-suave p-4 font-bold">{t('otraRed.payAlready')}</p>;
   const contenido = () => {
     if (envio.reintentando) return <Firmando firma={envio.firma} />;
-    if (!cobro || estado === 'invalido') return <Aviso>{t('otraRed.payInvalid')}</Aviso>;
     // Un pago que ya salio se muestra aunque el servicio no conteste.
     if (pago?.paso === 'enviado' || pago?.paso === 'llego') {
       return (
@@ -70,9 +70,13 @@ export default function Pagar() {
         </>
       );
     }
+    if (!cobro) return <Aviso>{t('otraRed.payInvalid')}</Aviso>;
+    // Otra persona lo pago mientras la firma de esta quedo pendiente.
+    if (pago && estado === 'pagado') return <div className="space-y-4">{yaPagado}<Aviso>{t('otraRed.payAlreadyPending')}</Aviso></div>;
     if (envio.porRevisar && pago) return <PorRevisar i={pago} e={{ ...envio, antes }} />;
+    if (estado === 'invalido') return <Aviso>{t('otraRed.payInvalid')}</Aviso>;
     if (estado === 'revisando') return <p role="status">{t('otraRed.payLoading')}</p>;
-    if (estado === 'pagado') return <p role="status" className="rounded-sm border-2 border-tinta bg-verde-suave p-4 font-bold">{t('otraRed.payAlready')}</p>;
+    if (estado === 'pagado') return yaPagado;
     if (estado === 'no-recibe') return <Aviso>{t('otraRed.payBlocked', { user: de })}</Aviso>;
     if (estado === 'sin-red') return <div className="space-y-4"><Aviso>{t('otraRed.payOffline')}</Aviso><Button type="button" block onClick={() => setIntento((n) => n + 1)}>{t('otraRed.retry')}</Button></div>;
     return (

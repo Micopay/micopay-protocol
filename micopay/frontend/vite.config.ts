@@ -28,9 +28,6 @@ export default defineConfig(({ mode, command }) => {
     if (!/^G[A-Z2-7]{55}$/.test(profile.sep10SigningKey ?? '')) {
       throw new Error(`network-profiles.json: ${network} sin llave SEP-10 valida`);
     }
-    if (profile.cctpUrl !== `${profile.apiUrl}/cctp`) {
-      throw new Error(`network-profiles.json: ${network} usa el servicio de envios de otro servidor`);
-    }
     if (network === 'PUBLIC' && profile.friendbotUrl) {
       throw new Error('network-profiles.json: mainnet no tiene Friendbot');
     }

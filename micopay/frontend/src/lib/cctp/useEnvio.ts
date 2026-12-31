@@ -169,7 +169,7 @@ export function useEnvio<T extends EnvioGuardado>(almacen: Almacen<T>) {
         if (paso === 'quema' && hash) { try { almacen.guardar({ ...i, paso: 'enviado', tx: hash, intento: Date.now() }); } catch { /* se encuentra por el id */ } setReintentando(false); }
         setFirma(paso);
       }, { desdeBloque: BigInt(i.desdeBloque) });
-      almacen.guardar({ ...i, paso: 'enviado', tx: final });
+      if (almacen.leer()?.paso !== 'llego') almacen.guardar({ ...i, paso: 'enviado', tx: final, intento: Date.now() });
     } catch (e) {
       const fallo = e instanceof ErrorEnvio && e.codigo === 'envio-fallo';
       // Dijo que no: este intento no existe y todo queda como estaba.

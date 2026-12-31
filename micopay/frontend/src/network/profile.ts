@@ -25,8 +25,6 @@ export type RowNetwork = 'public' | 'testnet';
 export interface NetworkProfile {
   network: StellarNetwork;
   apiUrl: string;
-  /** Servicio de envios desde otras redes, detras del mismo backend. */
-  cctpUrl: string;
   horizonUrl: string;
   sorobanRpcUrl: string;
   passphrase: string;
@@ -83,8 +81,6 @@ export function profileFor(network: StellarNetwork): NetworkProfile {
   // Solo en desarrollo: el backend local. Un build de produccion nunca lo lee.
   const devApi = import.meta.env.DEV ? (import.meta.env.VITE_API_URL as string | undefined) : undefined;
   if (devApi) profile.apiUrl = devApi;
-  const devCctp = import.meta.env.DEV ? (import.meta.env.VITE_CCTP_SERVICE_URL as string | undefined) : undefined;
-  if (devCctp) profile.cctpUrl = devCctp.replace(/\/$/, '');
   // Igual, solo en desarrollo y nunca en mainnet: ensayar con otro USDC de testnet
   // (el de Circle, que es el que llega de otras redes).
   const devUsdc = import.meta.env.DEV && network === 'TESTNET' ? (import.meta.env.VITE_DEV_USDC_ISSUER as string | undefined) : undefined;

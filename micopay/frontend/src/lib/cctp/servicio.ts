@@ -19,7 +19,7 @@ export class ErrorServicio extends Error {
 }
 
 async function pedir<T>(ruta: string, cuerpo?: object, token?: string): Promise<T | null> {
-  const r = await fetch(`${PROFILE.cctpUrl}${ruta}`, {
+  const r = await fetch(`${PROFILE.apiUrl}/cctp${ruta}`, {
     ...(cuerpo ? {
       method: 'POST', body: JSON.stringify(cuerpo),
       headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },

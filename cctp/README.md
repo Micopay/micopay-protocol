@@ -27,7 +27,7 @@ npm run verify
 
 `verify` reads the transactions saved in `evidencia/` and checks them against public nodes: the USDC left through Circle's official contract, the message is addressed to that Stellar account, the same message was delivered on Stellar, the same account locked that USDC in the escrow, and the agent collected it with the matching secret. It prints PASA (pass) or FALLA (fail) for each check, with links.
 
-`npm test` checks the message validator against five real testnet messages, one per network, and against altered ones.
+`npm test` checks the message validator against five real testnet messages, one per network, and against altered ones. It also checks the service rules and, on a simulated chain, that a retry never pays twice.
 
 ## How it works
 
@@ -52,7 +52,8 @@ Your wallet (MetaMask)          Circle                 Stellar
 | `src/quema.ts` | Fee, permission and burn on the source network |
 | `src/mensaje.ts` | Hook for the forwarder and message validation |
 | `src/relayer.ts` | Wait for Circle, renew expired messages, deliver on Stellar |
-| `src/servicio.ts` | Small service the app uses to track transfers |
+| `src/servicio.ts` | Small service the app uses to track transfers, one per network |
+| `src/motor.ts` | Its rules: what is accepted, delivered and retried |
 | `src/verify.ts` | Checks the evidence |
 | `../micopay/frontend/src/components/otraRed/` | The screens |
 
@@ -117,7 +118,7 @@ To cash out, open "Convertir a efectivo", choose "USDC desde otra red" and conne
 ## What is simulated or missing
 
 - **The cash and the agent are simulated.** In the demo the agent is a script and its identity is approved by hand in the local database. Its on-chain transactions are real.
-- **Mainnet is limited.** The code supports both networks, one service per network. On mainnet it only delivers to an allow-list of accounts and up to 100 USDC per transfer, and it stays off in the app until its first real transfers are verified. The mainnet escrow and USDC did not change.
+- **Mainnet is limited.** The code supports both networks, one service per network. On mainnet the service starts only with an explicit list of destination accounts, the app asks for at most 100 USDC per transfer (a burn that already happened is always delivered), and it stays off in the app until its first real transfers are verified. The mainnet escrow and USDC did not change.
 - **A payment link needs a session.** The server takes the name and the account from it, not from the request. A username is not proof of identity, so the page also shows the account, and it stops if the link was changed.
 - **WalletConnect was tried on one phone, with MetaMask on Base Sepolia.** Other wallets and networks have not been tried that way.
 - **Before opening mainnet to everyone:** a server-side reservation before signing, daily limits per destination, links that expire, automatic alerts, and an external audit.

@@ -60,7 +60,7 @@ export default function TraerUsdcSheet(p: TraerUsdcSheetProps) {
         operacionAbierta: abiertas.some((o) => o.seller_id === retiro.merchantId || o.buyer_id === retiro.merchantId),
       });
     } catch {
-      setError(t('otraRed.errGeneric'));
+      setError(t('otraRed.errAccount'));
     }
   }, [destino, token, retiro.merchantId, retiro.amountMxn, retiro.providerFeeMxn, retiro.platformFeeMxn, setError, t]);
 
@@ -141,6 +141,7 @@ export default function TraerUsdcSheet(p: TraerUsdcSheetProps) {
           llegada={t('otraRed.stageArrived')}
           salir={t('otraRed.canLeave')}
           e={envio}
+          onDescartar={envio.reiniciar}
           accion={<><p role="alert">{t('otraRed.needsAction')}</p>{botonActivar}</>}
         />
       );
