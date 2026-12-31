@@ -7,20 +7,30 @@ import { ErrorContrato, bytes, dormir, invocar, ledgerActual, leer } from './ste
 export interface Atestado { mensaje: Hex; atestacion: Hex; datos: Mensaje }
 interface FilaIris { message?: string; attestation?: string; status?: string; delayReason?: string | null }
 
+/** Circle bloquea 5 minutos a quien pregunta de mas: se deja de preguntar sin detener lo demas. */
+let irisHasta = 0;
+/** Motivo de la demora segun Circle, para escribirlo una sola vez. */
+const demoras = new Map<string, string>();
+
 /**
  * Una consulta a Iris. null = todavia no. Una transaccion puede traer varias
  * quemas: se devuelve la que valida contra lo esperado, no la primera.
  */
 export async function consultarIris(red: Red, tx: Hash, esperado: { destino: string; id?: Hex }): Promise<Atestado | null> {
-  const r = await fetch(`${STELLAR.iris}/v2/messages/${red.dominio}?transactionHash=${tx}`);
+  if (Date.now() < irisHasta) return null;
+  const r = await fetch(`${STELLAR.iris}/v2/messages/${red.dominio}?transactionHash=${tx}`, { signal: AbortSignal.timeout(15_000) });
   if (r.status === 404) return null;
-  if (r.status === 429) { await dormir(5 * 60_000); return null; }
+  if (r.status === 429) { irisHasta = Date.now() + 5 * 60_000; return null; }
   if (!r.ok) return null;
   const { messages = [] } = (await r.json().catch(() => ({}))) as { messages?: FilaIris[] };
   let rechazo: Error | null = null;
   let pendientes = messages.length === 0;
   for (const m of messages) {
-    if (m.status !== 'complete' || !m.message?.startsWith('0x') || !m.attestation?.startsWith('0x')) { pendientes = true; continue; }
+    if (m.status !== 'complete' || !m.message?.startsWith('0x') || !m.attestation?.startsWith('0x')) {
+      if (m.delayReason && demoras.get(tx) !== m.delayReason) { demoras.set(tx, m.delayReason); console.log(`Circle demora ${tx.slice(0, 10)}: ${m.delayReason}`); }
+      pendientes = true;
+      continue;
+    }
     try {
       const datos = validarMensaje(m.message as Hex, { dominioOrigen: red.dominio, ...esperado });
       return { mensaje: m.message as Hex, atestacion: m.attestation as Hex, datos };
@@ -48,15 +58,15 @@ export async function vencido(a: Atestado): Promise<boolean> {
   return a.datos.expirationBlock !== 0n && a.datos.expirationBlock <= BigInt(await ledgerActual());
 }
 export async function renovar(nonce: Hex): Promise<void> {
-  const r = await fetch(`${STELLAR.iris}/v2/reattest/${nonce}`, { method: 'POST' });
+  const r = await fetch(`${STELLAR.iris}/v2/reattest/${nonce}`, { method: 'POST', signal: AbortSignal.timeout(15_000) });
   if (!r.ok) throw new Error(`Circle no renovo el mensaje (${r.status})`);
 }
 
 /** Acuna en Stellar. hash null = ya lo habia completado otra cuenta; no es un error. */
-export async function acunar(relayer: Keypair, a: Atestado): Promise<{ hash: string | null }> {
+export async function acunar(relayer: Keypair, a: Atestado, intento = 0): Promise<{ hash: string | null }> {
   if (await yaLlego(relayer.publicKey(), a.datos.nonce)) return { hash: null };
   try {
-    const { hash } = await invocar(relayer, STELLAR.forwarder, 'mint_and_forward', [bytes(a.mensaje), bytes(a.atestacion)]);
+    const { hash } = await invocar(relayer, STELLAR.forwarder, 'mint_and_forward', [bytes(a.mensaje), bytes(a.atestacion)], intento);
     return { hash };
   } catch (e) {
     if (await yaLlego(relayer.publicKey(), a.datos.nonce)) return { hash: null };

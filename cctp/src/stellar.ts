@@ -4,28 +4,44 @@ import {
 import { hexToBytes, type Hex } from 'viem';
 import { STELLAR } from './redes.js';
 
-const servidor = new rpc.Server(STELLAR.rpc);
+const servidores = (process.env.RPC_STELLAR?.split(',') ?? STELLAR.rpcs).map((u) => new rpc.Server(u.trim()));
+/** Pregunta al primero y, si falla (los publicos limitan las rafagas), al de respaldo. */
+async function pedir<T>(f: (s: rpc.Server) => Promise<T>): Promise<T> {
+  let falla: unknown;
+  for (const s of servidores) try { return await f(s); } catch (e) { falla = e; }
+  throw falla;
+}
 const horizon = new Horizon.Server(STELLAR.horizon);
 export const USDC = new Asset('USDC', STELLAR.usdcEmisor);
 export const bytes = (h: Hex): xdr.ScVal => xdr.ScVal.scvBytes(Buffer.from(hexToBytes(h)));
 export const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** La cuenta de destino no puede recibir. Aparte de "no se pudo comprobar", que solo se reintenta. */
+export class ErrorDestino extends Error {}
+
 /** Exige que la cuenta exista y pueda recibir `monto7` del USDC de Circle. */
 export async function revisarDestino(g: string, monto7: bigint): Promise<void> {
   const cuenta = await horizon.loadAccount(g).catch((e) => {
-    if (e?.response?.status === 404) throw new Error('La cuenta de Stellar no existe todavia');
+    if (e?.response?.status === 404) throw new ErrorDestino('La cuenta de Stellar no existe todavia');
     throw e;
   });
   const linea = cuenta.balances.find((b) => 'asset_issuer' in b && b.asset_code === 'USDC' && b.asset_issuer === STELLAR.usdcEmisor);
-  if (!linea || !('limit' in linea)) throw new Error('La cuenta de Stellar no tiene activado el USDC de Circle');
-  if ('is_authorized' in linea && linea.is_authorized === false) throw new Error('La cuenta no esta autorizada para USDC');
+  if (!linea || !('limit' in linea)) throw new ErrorDestino('La cuenta de Stellar no tiene activado el USDC de Circle');
+  if ('is_authorized' in linea && linea.is_authorized === false) throw new ErrorDestino('La cuenta no esta autorizada para USDC');
   const u = (s: string) => BigInt(s.replace('.', ''));
-  if (u(linea.limit) - u(linea.balance) < monto7) throw new Error('La cuenta no tiene espacio para ese monto de USDC');
+  if (u(linea.limit) - u(linea.balance) < monto7) throw new ErrorDestino('La cuenta no tiene espacio para ese monto de USDC');
 }
 
 export async function saldoUsdc(g: string): Promise<string> {
   const c = await horizon.loadAccount(g);
   return c.balances.find((b) => 'asset_issuer' in b && b.asset_issuer === STELLAR.usdcEmisor)?.balance ?? '0';
+}
+
+/** XLM que la cuenta puede gastar: su saldo menos la reserva. */
+export async function xlmLibre(g: string): Promise<number> {
+  const c = await horizon.loadAccount(g);
+  const saldo = Number(c.balances.find((b) => b.asset_type === 'native')?.balance ?? 0);
+  return saldo - 0.5 * (2 + c.subentry_count + c.num_sponsoring - c.num_sponsored);
 }
 
 export async function activarUsdc(kp: Keypair): Promise<void> {
@@ -37,38 +53,53 @@ export async function activarUsdc(kp: Keypair): Promise<void> {
   await horizon.submitTransaction(tx);
 }
 
-async function armar(fuente: string, contrato: string, fn: string, args: xdr.ScVal[]) {
-  const cuenta = await servidor.getAccount(fuente);
-  return new TransactionBuilder(cuenta, { fee: String(Number(BASE_FEE) * 100), networkPassphrase: STELLAR.passphrase })
-    .addOperation(new Contract(contrato).call(fn, ...args)).setTimeout(120).build();
+/** Oferta por entrar al ledger, aparte del costo del contrato. Sube al doble en cada reintento, con tope. */
+const TARIFA = Number(process.env.CCTP_TARIFA ?? Number(BASE_FEE) * 100);
+const TARIFA_TOPE = Number(process.env.CCTP_TARIFA_TOPE ?? 500_000);
+export const tarifa = (intento: number) => String(Math.min(TARIFA * 2 ** Math.min(intento, 20), Math.max(TARIFA, TARIFA_TOPE)));
+
+const VIGENCIA_S = 60;
+async function armar(fuente: string, contrato: string, fn: string, args: xdr.ScVal[], fee = tarifa(0)) {
+  const cuenta = await pedir((s) => s.getAccount(fuente));
+  return new TransactionBuilder(cuenta, { fee, networkPassphrase: STELLAR.passphrase })
+    .addOperation(new Contract(contrato).call(fn, ...args)).setTimeout(VIGENCIA_S).build();
 }
 
 export class ErrorContrato extends Error {}
 
 export async function leer<T>(fuente: string, contrato: string, fn: string, args: xdr.ScVal[]): Promise<T> {
-  const sim = await servidor.simulateTransaction(await armar(fuente, contrato, fn, args));
+  const tx = await armar(fuente, contrato, fn, args);
+  const sim = await pedir((s) => s.simulateTransaction(tx));
   if (rpc.Api.isSimulationError(sim)) throw new ErrorContrato(sim.error);
   return scValToNative(sim.result!.retval) as T;
 }
 
 /** Simula, firma, envia y espera. Devuelve el hash y el valor de retorno. */
-export async function invocar(kp: Keypair, contrato: string, fn: string, args: xdr.ScVal[]): Promise<{ hash: string; valor: unknown }> {
-  const tx = await armar(kp.publicKey(), contrato, fn, args);
-  const sim = await servidor.simulateTransaction(tx);
+export async function invocar(kp: Keypair, contrato: string, fn: string, args: xdr.ScVal[], intento = 0): Promise<{ hash: string; valor: unknown }> {
+  const tx = await armar(kp.publicKey(), contrato, fn, args, tarifa(intento));
+  const sim = await pedir((s) => s.simulateTransaction(tx));
   if (rpc.Api.isSimulationError(sim)) throw new ErrorContrato(sim.error);
   const listo = rpc.assembleTransaction(tx, sim).build();
   listo.sign(kp);
-  const env = await servidor.sendTransaction(listo);
-  if (env.status === 'ERROR') throw new Error(`Stellar rechazo la transaccion ${env.hash}`);
-  for (let i = 0; i < 30; i++) {
+  const hash = listo.hash().toString('hex');
+  // Es siempre el MISMO sobre firmado: mandarlo otra vez, o a otro RPC, no lo duplica.
+  const enviar = async () => {
+    const env = await pedir((s) => s.sendTransaction(listo));
+    if (env.status === 'ERROR') throw new Error(`Stellar rechazo la transaccion ${hash} (${env.errorResult?.result().switch().name ?? '?'})`);
+    return env.status !== 'TRY_AGAIN_LATER';
+  };
+  let aceptada = await enviar();
+  // Se espera hasta que venza: despues ya no puede entrar y es seguro armar otra.
+  for (let i = 0; i < VIGENCIA_S / 2 + 5; i++) {
     await dormir(2000);
-    const r = await servidor.getTransaction(env.hash);
-    if (r.status === 'SUCCESS') return { hash: env.hash, valor: r.returnValue ? scValToNative(r.returnValue) : null };
-    if (r.status === 'FAILED') throw new Error(`La transaccion ${env.hash} fallo en Stellar`);
+    if (!aceptada) aceptada = await enviar().catch(() => false);
+    const r = await pedir((s) => s.getTransaction(hash)).catch(() => null);
+    if (r?.status === 'SUCCESS') return { hash, valor: r.returnValue ? scValToNative(r.returnValue) : null };
+    if (r?.status === 'FAILED') throw new Error(`La transaccion ${hash} fallo en Stellar`);
   }
-  throw new Error(`Sin confirmacion de ${env.hash}`);
+  throw new Error(`Sin confirmacion de ${hash}`);
 }
 
-export const ledgerActual = async (): Promise<number> => (await servidor.getLatestLedger()).sequence;
+export const ledgerActual = async (): Promise<number> => (await pedir((s) => s.getLatestLedger())).sequence;
 export const direccion = (a: string) => new Address(a).toScVal();
 export const i128 = (n: bigint) => nativeToScVal(n, { type: 'i128' });
