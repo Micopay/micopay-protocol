@@ -1794,6 +1794,7 @@
     "errOtherWallet": "Connect the same wallet you started with: {{account}}.",
     "errService": "The transfer service isn't responding. No signature was requested. Try again in a few minutes.",
     "errNotOpen": "This feature isn't open for this account yet. No signature was requested.",
+    "errLimit": "The spending limit was set to a different amount. Try again and keep the one MicoPay suggests.",
     "errPaused": "Transfers from {{network}} are paused. No signature was requested. Try another network or come back later.",
     "errOverLimit": "For now the limit is {{units}} USDC per transfer.",
     "errLinkLimit": "That amount is over the current limit. Try a smaller one.",

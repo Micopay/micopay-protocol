@@ -9,6 +9,8 @@ const OTRA = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5';
 const id = (n: number) => `0x${n.toString(16).padStart(32, '0')}` as Hex;
 const tx = (n: number) => `0x${n.toString(16).padStart(64, '0')}` as Hash;
 const MIN = 60_000;
+/** El id de un pago lleva la marca de su enlace. */
+const pago = (cobro: string, n: number) => `${cobro.slice(0, 18)}${n.toString(16).padStart(16, '0')}` as Hex;
 const BUENO: Recibo = { exito: true, quema: { amount: 1_000_157n, maxFee: 157n } };
 const REVERTIDO: Recibo = { exito: false, quema: null };
 type Fila = { codigo: number; datos: Record<string, any> };
@@ -19,6 +21,7 @@ async function armar(o: { cfg?: Partial<Config>; cadenas?: Partial<Cadenas>; env
   const recibos = new Map<Hash, Recibo | Error>();
   const datos = { envios: new Map<string, object>((o.envios ?? []).map((e) => [e.id, e])), cobros: new Map<string, object>() } as Record<string, Map<string, object>>;
   const entregas: string[] = [];
+  let falla: string | null = null;
   const cadenas: Cadenas = {
     async recibo(_r, h) { const x = recibos.get(h); if (x instanceof Error) throw x; return x ?? null; },
     async atestacion() { return { mensaje: '0x', atestacion: '0x', datos: { neto7: 10_000_000n } } as unknown as Atestado; },
@@ -28,12 +31,12 @@ async function armar(o: { cfg?: Partial<Config>; cadenas?: Partial<Cadenas>; env
   };
   const m = await crearMotor({
     cargar: async <T,>(tipo: string) => new Map(structuredClone([...datos[tipo]!])) as Map<string, T>,
-    guardar: async (tipo: string, d: { id: string }) => { datos[tipo]!.set(d.id, structuredClone(d)); },
+    guardar: async (tipo: string, d: { id: string; estado?: string }) => { if (falla && d.estado === falla) { falla = null; throw new Error('base caida'); } datos[tipo]!.set(d.id, structuredClone(d)); },
   } as never, cadenas, {
-    red: 'TESTNET', redes: ['base', 'polygon'], relayer: 'G', destinos: null, tope6: 100_000_000n, ahora: () => t, nuevoId: () => id(++n), ...o.cfg,
+    red: 'TESTNET', redes: ['base', 'polygon'], relayer: 'G', destinos: null, tope6: 100_000_000n, ahora: () => t, nuevoId: () => `0x${(++n).toString(16).padStart(16, '0')}${'c'.repeat(16)}` as Hex, ...o.cfg,
   });
   const alta = async (i: number, h: number, extra: object = {}, ip = '1.1.1.1') => (await m.registrarEnvio({ id: id(i), tx: tx(h), red: 'base', destino: G, ...extra }, ip)) as Fila;
-  return { m, recibos, entregas, datos, alta, pasar: (ms: number) => { t += ms; }, estado: (i: number) => (m.verEnvio(id(i)) as Fila).datos };
+  return { m, fallarAl: (e: string) => { falla = e; }, recibos, entregas, datos, alta, pasar: (ms: number) => { t += ms; }, estado: (i: number) => (m.verEnvio(id(i)) as Fila).datos };
 }
 
 test('un RPC caido o un recibo que tarda dias no pierden el pago', async () => {
@@ -82,15 +85,72 @@ test('un envio revertido se reabre con el hash del reintento, y no con el mismo'
   assert.equal(s.estado(1).estado, 'llego');
 });
 
-test('quien aparta el id con otros datos no le gana a la quema comprobada', async () => {
+test('el id es publico: apartarlo o quemar con el no detiene el pago de otro', async () => {
   const s = await armar();
   await s.alta(1, 66, { red: 'polygon', destino: OTRA });
   assert.equal((await s.alta(1, 1)).codigo, 409);
   s.recibos.set(tx(1), BUENO);
-  assert.equal((await s.alta(1, 1)).codigo, 201);
+  assert.equal((await s.alta(1, 1)).datos.estado, 'quemado');
   await s.m.vuelta();
+  assert.deepEqual([(await s.alta(1, 1)).datos.estado, s.entregas.length], ['llego', 1]);
+});
+
+test('dos quemas reales con el mismo id se entregan las dos, y cada una responde por su hash', async () => {
+  for (const juntas of [true, false]) {
+    const s = await armar();
+    s.recibos.set(tx(66), BUENO).set(tx(1), BUENO);
+    await s.alta(1, 66);
+    if (!juntas) await s.m.vuelta();
+    const alta = (await s.alta(1, 1)).datos;
+    if (!juntas) assert.deepEqual([alta.tx, alta.estado], [tx(1), 'quemado']);
+    await s.m.vuelta(); await s.m.vuelta();
+    assert.equal(s.entregas.length, 2);
+    assert.deepEqual([(await s.alta(1, 1)).datos.tx, (await s.alta(1, 1)).datos.estado], [tx(1), 'llego']);
+  }
+});
+
+test('con la lista llena de falsos, el hash bueno entra de todos modos', async () => {
+  const s = await armar();
+  for (let i = 0; i <= 10; i++) { s.recibos.set(tx(50 + i), { exito: true, quema: null }); await s.alta(1, 50 + i); }
+  assert.equal((await s.alta(1, 1)).codigo, 429);
+  s.recibos.set(tx(1), BUENO);
+  const revision = s.m.vuelta();
+  await s.alta(1, 1); await revision; await s.m.vuelta();
+  assert.equal((await s.alta(1, 1)).datos.estado, 'llego');
+});
+
+test('rechazar no cuesta consultas sin limite, y una red colgada no frena a otra', async () => {
+  let consultas = 0;
+  const s = await armar({ cadenas: { async recibo(red, h) { consultas++; if (red === 'polygon') { s.pasar(41_000); throw new Error('colgado'); } return h === tx(1) ? BUENO : null; } } });
+  for (let i = 100; i < 400; i++) await s.alta(i, i);
+  assert.ok(consultas <= 10, String(consultas));
+  const p = await armar({ cadenas: { async recibo(red, h) { if (red === 'polygon') { p.pasar(41_000); throw new Error('colgado'); } return h === tx(1) ? BUENO : null; } } });
+  for (let i = 2; i < 20; i++) await p.alta(i, i, { red: 'polygon' }, `ip${i}`);
+  await p.alta(1, 1); await p.m.vuelta();
+  assert.equal(p.estado(1).estado, 'llego');
+});
+
+test('si la base falla al guardar la llegada, no se repite la entrega ni el aviso', async () => {
+  const s = await armar();
+  const c = (await s.m.crearCobro({ destino: G, neto6: '1000000', usuario: 'ana' })) as Fila;
+  const i = pago(c.datos.id, 1);
+  s.recibos.set(tx(1), BUENO);
+  await s.m.registrarEnvio({ id: i, tx: tx(1), red: 'base', destino: G }, 'x');
+  s.fallarAl('llego'); await s.m.vuelta();
+  assert.equal(s.entregas.length, 1);
+  assert.equal((await s.m.confirmarAviso(i)).codigo, 200);
+  await s.m.vuelta();
+  assert.equal(s.entregas.length, 1);
+  assert.deepEqual([(s.datos.envios!.get(i) as Envio).stellarTx, (s.datos.envios!.get(i) as Envio).aviso], ['stellar', 'enviado']);
+});
+
+test('un reintento de un dia despues se revisa enseguida', async () => {
+  const s = await armar();
+  await s.alta(1, 1);
+  for (let i = 0; i < 24; i++) { await s.m.vuelta(); s.pasar(60 * MIN); }
+  await s.alta(1, 2); await s.m.vuelta();
+  s.recibos.set(tx(2), BUENO); s.pasar(5000); await s.m.vuelta();
   assert.equal(s.estado(1).estado, 'llego');
-  assert.equal((await s.alta(1, 66, { red: 'polygon', destino: OTRA })).codigo, 409);
 });
 
 test('el cupo lo gastan los falsos, no los reales', async () => {
@@ -107,20 +167,24 @@ test('un enlace no publica ids y solo cuenta pagos comprobados que lo cubran', a
   assert.equal(c.codigo, 201);
   const cobro = c.datos.id;
   const ver = () => (s.m.verCobro(cobro) as Fila).datos;
-  await s.alta(1, 1, { cobro });
+  const [p1, p2] = [pago(cobro, 1), pago(cobro, 2)];
+  await s.alta(1, 1, { id: p1 });
   assert.deepEqual([ver().pagado, ver().pagos.length], [false, 0]);
   s.recibos.set(tx(1), { exito: true, quema: { amount: 500_000n, maxFee: 0n } });
   await s.m.vuelta();
   assert.deepEqual([ver().pagado, ver().pagos.length], [false, 1]);
   s.recibos.set(tx(2), BUENO);
-  await s.alta(2, 2, { cobro }); await s.m.vuelta();
+  // Otro no puede anotarse un pago ajeno diciendo que es de su enlace.
+  await s.alta(9, 9, { cobro }); s.recibos.set(tx(9), BUENO); await s.m.vuelta();
+  assert.equal(ver().pagado, false);
+  await s.alta(2, 2, { id: p2 }); await s.m.vuelta();
   assert.equal(ver().pagado, true);
-  assert.ok(!JSON.stringify(ver().pagos).includes(id(1)));
+  assert.ok(!JSON.stringify(ver().pagos).includes(p1));
   // Avisa una vez por pago, y no de envios sin enlace.
   await s.alta(3, 3); s.recibos.set(tx(3), BUENO); await s.m.vuelta();
-  assert.deepEqual((s.m.avisos().datos as { id: string }[]).map((a) => a.id), [id(1), id(2)]);
-  assert.equal((await s.m.confirmarAviso(id(1))).codigo, 200);
-  assert.equal((await s.m.confirmarAviso(id(1))).codigo, 404);
+  assert.deepEqual((s.m.avisos().datos as { id: string }[]).map((a) => a.id), [p1, p2]);
+  assert.equal((await s.m.confirmarAviso(p1)).codigo, 200);
+  assert.equal((await s.m.confirmarAviso(p1)).codigo, 404);
 });
 
 test('destinos, tope y minimo se revisan antes; lo quemado de un destino permitido no se topa', async () => {
@@ -153,7 +217,8 @@ test('si Stellar falla se reintenta con mas tarifa y sin detener a los demas; 10
   assert.deepEqual(intentos, [0, 1, 2]);
   assert.equal(s.estado(1).estado, 'llego');
   for (let i = 2; i <= 101; i++) { s.recibos.set(tx(i), BUENO); await s.alta(i, i, {}, `ip${i}`); }
-  await s.m.vuelta();
+  await s.m.vigilar(); await s.m.vuelta();
+  assert.equal((s.m.condiciones(G) as Fila).datos.operativo, false);
   assert.deepEqual([s.estado(100).estado, s.estado(101).estado, s.estado(101).detalle], ['llego', 'espera', 'cupo']);
   s.pasar(25 * 60 * MIN); await s.m.vuelta();
   assert.equal(s.estado(101).estado, 'llego');

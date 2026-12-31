@@ -60,7 +60,12 @@ function almacen<T extends EnvioGuardado>(nombre: string): Almacen<T> {
     return actual;
   };
   const avisar = () => oyentes.forEach((f) => f());
-  const suscribir = (f: () => void) => { oyentes.add(f); return () => { oyentes.delete(f); }; };
+  // `storage` avisa de lo que hizo otra pestana.
+  const suscribir = (f: () => void) => {
+    oyentes.add(f);
+    window.addEventListener('storage', f);
+    return () => { oyentes.delete(f); window.removeEventListener('storage', f); };
+  };
   return {
     leer,
     guardar(i) { localStorage.setItem(clave, JSON.stringify(i)); avisar(); },

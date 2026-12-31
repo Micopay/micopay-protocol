@@ -1,5 +1,5 @@
 import {
-  createPublicClient, defineChain, erc20Abi, http, parseAbi, parseEventLogs,
+  createPublicClient, defineChain, encodeEventTopics, erc20Abi, http, numberToHex, pad, parseAbi, parseEventLogs,
   type Address, type Hash, type Hex, type Log, type PublicClient, type WalletClient,
 } from 'viem';
 import { DOMINIO_STELLAR, EN_MAINNET, STELLAR, TOKEN_MESSENGER, type Red } from './redes.js';
@@ -11,7 +11,7 @@ export const messengerAbi = parseAbi([
   'event DepositForBurn(address indexed burnToken, uint256 amount, address indexed depositor, bytes32 mintRecipient, uint32 destinationDomain, bytes32 destinationTokenMessenger, bytes32 destinationCaller, uint256 maxFee, uint32 indexed minFinalityThreshold, bytes hookData)',
 ]);
 
-export type CodigoError = 'rpc' | 'ruta' | 'sin-usdc' | 'sin-gas' | 'permiso-fallo' | 'envio-fallo' | 'comision';
+export type CodigoError = 'rpc' | 'ruta' | 'sin-usdc' | 'sin-gas' | 'permiso-fallo' | 'permiso-distinto' | 'envio-fallo' | 'comision';
 /** Error con codigo: la consola muestra el mensaje, la app su propio texto traducido. */
 export class ErrorEnvio extends Error {
   constructor(public codigo: CodigoError, mensaje: string) { super(mensaje); }
@@ -25,7 +25,7 @@ export const cadena = (red: Red) => defineChain({
 });
 
 export const cliente = (red: Red): PublicClient =>
-  createPublicClient({ chain: cadena(red), transport: http(red.rpc) }) as PublicClient;
+  createPublicClient({ chain: cadena(red), transport: http(red.rpc, { timeout: 10_000, retryCount: 2 }) }) as PublicClient;
 
 const BPS = 10_000_000n; // bps con 3 decimales
 const techo = (a: bigint, b: bigint) => (a + b - 1n) / b;
@@ -91,19 +91,22 @@ export type Aviso = (paso: 'permiso' | 'quema', hash?: Hash) => void;
  *
  * `reintento`: ya se pidio una firma igual (misma red, mismo monto, mismo id) y no
  * se sabe si salio. Mirar el nonce no basta: una cuenta inteligente puede enviar
- * sin moverlo. Lo que impide pagar dos veces es el permiso: se deja EXACTAMENTE en
- * el monto y despues se busca la primera. Si ya entro, se devuelve esa; si entra
- * mas tarde, gasta el permiso y la segunda falla sin mover dinero.
+ * sin moverlo. Lo que impide pagar dos veces es el permiso:
+ * - Si sigue EXACTO en el monto, la primera no ha entrado. Si entra despues lo
+ *   gasta, y la segunda falla sin mover dinero.
+ * - Si no, se deja exacto y se busca la primera hasta ese bloque, con prueba de que
+ *   el RPC ya lo conoce. Sin esa prueba no se firma.
+ * Quien llama debe impedir que otra pestana de permisos mientras tanto.
  */
 export async function quemar(red: Red, wallet: WalletClient, e: Envio, avisar: Aviso = () => {}, reintento?: { desdeBloque: bigint }): Promise<Hash> {
   const pub = cliente(red);
   const account = wallet.account;
   if (!account) throw new Error('La billetera no tiene cuenta');
-  const anterior = (alMenos = 0n) => (reintento ? buscarQuema(red, account.address, e.destino, e.id, reintento.desdeBloque, alMenos) : null);
-  const yaSalio = await anterior();
-  if (yaSalio) return yaSalio;
+  if (reintento) {
+    const previa = await buscarQuema(red, account.address, e.destino, e.id, reintento.desdeBloque);
+    if (previa) return previa;
+  }
   await revisarOrigen(red, account.address, e.amount, pub);
-  let visto = 0n;
   const permiso = await pub.readContract({ address: red.usdc, abi: erc20Abi, functionName: 'allowance', args: [account.address, TOKEN_MESSENGER] });
   const chain = cadena(red);
   if (reintento ? permiso !== e.amount : permiso < e.amount) {
@@ -112,10 +115,11 @@ export async function quemar(red: Red, wallet: WalletClient, e: Envio, avisar: A
     avisar('permiso', h);
     const r = await pub.waitForTransactionReceipt({ hash: h, confirmations: 2 });
     if (r.status !== 'success') throw new ErrorEnvio('permiso-fallo', 'El permiso fallo');
-    visto = r.blockNumber;
+    if (reintento) {
+      const previa = await buscarHastaPermiso(red, account.address, e, reintento.desdeBloque, { tx: r.transactionHash, bloque: r.blockNumber });
+      if (previa) return previa;
+    }
   }
-  const entroMientras = await anterior(visto);
-  if (entroMientras) return entroMientras;
   avisar('quema');
   const h = await wallet.writeContract({ account, chain, address: TOKEN_MESSENGER, abi: messengerAbi, functionName: 'depositForBurnWithHook', args: argsQuema(red, e) });
   avisar('quema', h);
@@ -125,27 +129,29 @@ export async function quemar(red: Red, wallet: WalletClient, e: Envio, avisar: A
 }
 
 /**
- * La quema de este envio dentro de un recibo. Se mira el evento de Circle y no a
- * quien se llamo: una cuenta inteligente (MetaMask) la manda por otro contrato.
+ * La quema de este envio entre varios eventos. Se mira el evento de Circle y no a
+ * quien se llamo: una cuenta inteligente (MetaMask) la manda por otro contrato. El
+ * id del hook no basta: es publico, y cualquiera puede quemar con el hacia otra red.
  */
-export function quemaEnRecibo(logs: Log[], destino: string, id: Hex): { amount: bigint; maxFee: bigint } | null {
+export function quemaEnRecibo(red: Red, logs: Log[], destino: string, id: Hex) {
   const hook = armarHook(destino, id);
+  const fw = contratoABytes32(STELLAR.forwarder);
   const propios = logs.filter((l) => l.address.toLowerCase() === TOKEN_MESSENGER.toLowerCase());
-  return parseEventLogs({ abi: messengerAbi, eventName: 'DepositForBurn', logs: propios })
-    .find((l) => l.args.hookData.toLowerCase() === hook)?.args ?? null;
+  const l = parseEventLogs({ abi: messengerAbi, eventName: 'DepositForBurn', logs: propios }).find(({ args: a }) =>
+    a.hookData.toLowerCase() === hook && a.destinationDomain === DOMINIO_STELLAR && a.mintRecipient.toLowerCase() === fw
+    && a.destinationCaller.toLowerCase() === fw && a.burnToken.toLowerCase() === red.usdc.toLowerCase());
+  return l ? { amount: l.args.amount, maxFee: l.args.maxFee, tx: l.transactionHash } : null;
 }
 
 /**
  * Busca en la cadena un envio cuyo hash se perdio (se cerro la app justo despues
  * de firmar). El id va en el hook, asi que no se confunde con otro envio.
- * `alMenos`: bloque que el RPC ya tiene que conocer; si va atras, null no significa nada.
  */
-export async function buscarQuema(red: Red, cuenta: Address, destino: string, id: Hex, desdeBloque: bigint, alMenos = 0n): Promise<Hash | null> {
+export async function buscarQuema(red: Red, cuenta: Address, destino: string, id: Hex, desdeBloque: bigint): Promise<Hash | null> {
   const pub = cliente(red);
-  const hook = armarHook(destino, id);
   // Sin cache: viem repite el ultimo bloque unos segundos y se perderian los nuevos.
   const fin = await pub.getBlockNumber({ cacheTime: 0 });
-  if (fin < alMenos || fin < desdeBloque) throw new ErrorEnvio('rpc', `El RPC de ${red.nombre} va atrasado`);
+  if (fin < desdeBloque) throw new ErrorEnvio('rpc', `El RPC de ${red.nombre} va atrasado`);
   for (let desde = desdeBloque; desde <= fin; desde += red.tramo) {
     const tope = desde + red.tramo - 1n;
     const hasta = tope < fin ? tope : fin;
@@ -153,8 +159,40 @@ export async function buscarQuema(red: Red, cuenta: Address, destino: string, id
       address: TOKEN_MESSENGER, abi: messengerAbi, eventName: 'DepositForBurn',
       args: { depositor: cuenta, burnToken: red.usdc }, fromBlock: desde, toBlock: hasta,
     });
-    const mio = eventos.find((x) => x.args.hookData?.toLowerCase() === hook);
-    if (mio) return mio.transactionHash;
+    const mia = quemaEnRecibo(red, eventos, destino, id);
+    if (mia) return mia.tx;
   }
   return null;
+}
+
+/**
+ * La misma busqueda, pero "no esta" tiene que ser cierto. Detras de un RPC publico
+ * hay varios nodos y el que contesta los eventos puede ir atras sin decirlo. Por eso
+ * se piden en UNA consulta las quemas y los permisos: si no trae el permiso recien
+ * puesto, no vale. Ese evento dice tambien que limite quedo de verdad, porque la
+ * billetera deja cambiarlo.
+ */
+async function buscarHastaPermiso(red: Red, cuenta: Address, e: Envio, desdeBloque: bigint, permiso: { tx: Hash; bloque: bigint }): Promise<Hash | null> {
+  const previa = await buscarQuema(red, cuenta, e.destino, e.id, desdeBloque);
+  if (previa) return previa;
+  const inicio = permiso.bloque - red.tramo + 1n;
+  const topic = (abi: typeof messengerAbi | typeof erc20Abi, eventName: string) => encodeEventTopics({ abi, eventName } as never)[0] as Hex;
+  const t = (a: Address) => pad(a).toLowerCase();
+  const filtro = {
+    address: [TOKEN_MESSENGER, red.usdc],
+    topics: [[topic(messengerAbi, 'DepositForBurn'), topic(erc20Abi, 'Approval')], [t(red.usdc), t(cuenta)], [t(cuenta), t(TOKEN_MESSENGER)]],
+    fromBlock: numberToHex(inicio > desdeBloque ? inicio : desdeBloque), toBlock: numberToHex(permiso.bloque),
+  };
+  for (let i = 0; i < 15; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 3000));
+    const logs = await cliente(red).request({ method: 'eth_getLogs', params: [filtro] } as never).catch(() => []) as unknown as Log[];
+    const mia = quemaEnRecibo(red, logs, e.destino, e.id);
+    if (mia) return mia.tx;
+    const puesto = parseEventLogs({ abi: erc20Abi, eventName: 'Approval', logs: logs.filter((l) => l.address.toLowerCase() === red.usdc.toLowerCase()) })
+      .find((l) => l.transactionHash.toLowerCase() === permiso.tx.toLowerCase() && l.args.spender.toLowerCase() === TOKEN_MESSENGER.toLowerCase());
+    if (!puesto) continue;
+    if (puesto.args.value !== e.amount) throw new ErrorEnvio('permiso-distinto', 'El permiso quedo por otro monto');
+    return null;
+  }
+  throw new ErrorEnvio('rpc', `El RPC de ${red.nombre} va atrasado`);
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Almacen, EnvioGuardado } from './intencion';
-import { consultarEnvio, registrarEnvio, type EnvioServicio } from './servicio';
+import { registrarEnvio, type EnvioServicio } from './servicio';
 
 /** Pregunta por el envio mientras no llega. */
 export function useSeguimiento<T extends EnvioGuardado>(i: T | null, almacen: Almacen<T>): EnvioServicio | null {
@@ -16,9 +16,8 @@ export function useSeguimiento<T extends EnvioGuardado>(i: T | null, almacen: Al
       try {
         const actual = almacen.leer();
         if (!actual?.tx || actual.id !== id) return;
-        // Registrar es repetible: tambien avisa al servicio si la billetera cambio el hash.
-        const previo = await consultarEnvio(id);
-        const e = previo && previo.estado !== 'esperando' && previo.estado !== 'fallo' ? previo : await registrarEnvio({ ...actual, tx: actual.tx });
+        // Registrar es repetible y responde por ESTE hash: el id es publico y otro pudo usarlo.
+        const e = await registrarEnvio({ ...actual, tx: actual.tx });
         if (!vivo) return;
         setEnvio(e);
         if (e?.estado === 'llego') { almacen.guardar({ ...actual, paso: 'llego' }); return; }

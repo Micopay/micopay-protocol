@@ -320,8 +320,33 @@ describe('enlace de pago', () => {
     await waitFor(() => expect(quemar).toHaveBeenCalledTimes(1));
     const { pagoDe } = await import('../lib/cctp/intencion');
     expect(pagoDe(cobro.id).leer()).toMatchObject({ cobro: cobro.id, tx: TX });
+    // El id firmado lleva la marca del enlace: el servicio no le cree a nadie mas.
+    expect(pagoDe(cobro.id).leer()!.id.slice(0, 18)).toBe(cobro.id.slice(0, 18));
     // El anterior se conserva y se recupera al abrir su enlace.
     expect(pagoDe(viejo.cobro).leer()).toMatchObject({ paso, tx: TX });
+  });
+  it('dos pestanas a la vez: una firma y la otra se detiene', async () => {
+    let libre = true;
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { locks: { request: async (_n: string, _o: object, f: (l: object | null) => Promise<unknown>) => {
+      if (!libre) return f(null);
+      libre = false;
+      try { return await f({}); } finally { libre = true; }
+    } } }));
+    let soltar = () => {};
+    const quemar = vi.fn(async (_r: unknown, _w: unknown, _e: unknown, avisar: (p: string, h?: string) => void) => { avisar('permiso'); await new Promise<void>((r) => { soltar = r; }); avisar('quema'); avisar('quema', TX); return TX; });
+    vi.doMock('../lib/cctp/quema', async (real) => ({ ...(await real<object>()), quemar, comisionBps: async () => 1, cliente: () => ({ getBlockNumber: async () => 7n }) }));
+    const conectada = { nombre: 'MetaMask', cuenta: '0x617BAcF3Ef38B1591220BFfdb031d09855A3E476', saldos: { base: 30_000_000n } };
+    vi.doMock('../lib/cctp/billeteraEvm', async (real) => ({ ...(await real<object>()), useConectada: () => conectada, useOpciones: () => [], buscarBilleteras: () => {}, firmarEn: async () => ({}), refrescarSaldos: async () => {} }));
+    await pagar({ ...cobro, pagos: [] });
+    await pagar({ ...cobro, pagos: [] });
+    const botones = await waitFor(() => { const b = screen.getAllByRole('button', { name: 'Aprobar en MetaMask' }); expect(b).toHaveLength(2); return b; });
+    fireEvent.click(botones[0]!);
+    await waitFor(() => expect(quemar).toHaveBeenCalledTimes(1));
+    fireEvent.click(botones[1]!);
+    expect(await screen.findByText(/otro envío sin terminar/)).toBeInTheDocument();
+    soltar();
+    await waitFor(() => expect(screen.getAllByTestId('en-camino')).toHaveLength(2));
+    expect(quemar).toHaveBeenCalledTimes(1);
   });
   it('un enlace ya pagado lo dice y no deja pagar', async () => {
     await pagar({ ...cobro, pagado: true, pagos: [] });

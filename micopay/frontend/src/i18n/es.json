@@ -1794,6 +1794,7 @@
     "errOtherWallet": "Conecta la misma billetera con la que empezaste: {{account}}.",
     "errService": "El servicio de envíos no responde. No se pidió ninguna firma. Intenta en unos minutos.",
     "errNotOpen": "Esta función todavía no está abierta para esta cuenta. No se pidió ninguna firma.",
+    "errLimit": "El límite quedó en otra cantidad. Vuelve a probar y deja el que propone MicoPay.",
     "errPaused": "Los envíos desde {{network}} están en pausa. No se pidió ninguna firma. Prueba otra red o más tarde.",
     "errOverLimit": "Por ahora el máximo es de {{units}} USDC por envío.",
     "errLinkLimit": "Ese monto pasa del máximo por ahora. Prueba con uno menor.",

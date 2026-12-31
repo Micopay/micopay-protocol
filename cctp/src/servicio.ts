@@ -52,7 +52,7 @@ const cadenas: Cadenas = {
       if (e instanceof TransactionReceiptNotFoundError) return null;
       throw e;
     });
-    return x && { exito: x.status === 'success', quema: quemaEnRecibo(x.logs, destino, id) };
+    return x && { exito: x.status === 'success', quema: quemaEnRecibo(REDES[red], x.logs, destino, id) };
   },
   atestacion: (red, tx, destino, id) => consultarIris(REDES[red], tx, { destino, id }),
   vencido,

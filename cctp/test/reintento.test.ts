@@ -13,7 +13,7 @@ const ID = `0x${'11'.repeat(16)}` as Hex;
 const E1 = { amount: 1_000_157n, maxFee: 157n, destino: G, id: ID };
 
 type Tx = { hash: Hash; to: string; data: Hex };
-const c = { bloque: 100n, permiso: 0n, gas: 10n ** 18n, n: 0, pendientes: [] as Tx[], recibos: new Map<Hash, object>(), logs: [] as { blockNumber: Hex }[], quemas: 0, /** Lo que pasa justo despues de minar un permiso. */ trasPermiso: null as null | (() => void) };
+const c = { bloque: 100n, permiso: 0n, gas: 10n ** 18n, n: 0, pendientes: [] as Tx[], recibos: new Map<Hash, object>(), logs: [] as { blockNumber: Hex; address: string }[], /** Bloques que el nodo de eventos va atras, y consultas que tarda en alcanzar. */ atraso: 0n, alcanza: 99, /** Limite que la persona escribe en su billetera. */ limite: null as null | bigint, quemas: 0, /** Lo que pasa justo despues de minar un permiso. */ trasPermiso: null as null | (() => void) };
 
 const servidor = createServer(async (req, res) => {
   let s = ''; for await (const x of req) s += x;
@@ -33,8 +33,11 @@ function minar(tx: Tx) {
   const base = { transactionHash: tx.hash, transactionIndex: '0x0', blockHash: pad('0x1'), blockNumber: numberToHex(c.bloque), logIndex: '0x0', removed: false };
   let ok = true;
   const logs: object[] = [];
-  if (tx.to.toLowerCase() === red.usdc.toLowerCase()) c.permiso = decodeFunctionData({ abi: erc20Abi, data: tx.data }).args![1] as bigint;
-  else {
+  if (tx.to.toLowerCase() === red.usdc.toLowerCase()) {
+    c.permiso = c.limite ?? (decodeFunctionData({ abi: erc20Abi, data: tx.data }).args![1] as bigint);
+    const log = { ...base, address: red.usdc, topics: encodeEventTopics({ abi: erc20Abi, eventName: 'Approval', args: { owner: CUENTA, spender: TOKEN_MESSENGER } }), data: pad(numberToHex(c.permiso)) };
+    logs.push(log); c.logs.push(log);
+  } else {
     const [amount, dominio, receptor, token, llamador, maxFee, umbral, hook] = decodeFunctionData({ abi: messengerAbi, data: tx.data }).args as readonly [bigint, number, Hex, Hex, Hex, bigint, number, Hex];
     if (c.permiso < amount) ok = false;
     else {
@@ -54,7 +57,12 @@ function responder(m: string, p: any[]): unknown {
     case 'eth_getBalance': return numberToHex(c.gas);
     case 'eth_getTransactionReceipt': return c.recibos.get(p[0]) ?? null;
     case 'eth_getTransactionByHash': return c.recibos.has(p[0]) ? { hash: p[0], from: CUENTA, nonce: '0x1', blockNumber: '0x1', input: '0x', value: '0x0', gas: '0x1', type: '0x2' } : null;
-    case 'eth_getLogs': return c.logs.filter((l) => BigInt(l.blockNumber) >= BigInt(p[0].fromBlock) && BigInt(l.blockNumber) <= BigInt(p[0].toBlock));
+    case 'eth_getLogs': {
+      if (c.alcanza-- <= 0) c.atraso = 0n;
+      const dirs = [p[0].address].flat().map((a: string) => a.toLowerCase());
+      return c.logs.filter((l) => dirs.includes(l.address.toLowerCase()) && BigInt(l.blockNumber) <= c.bloque - c.atraso
+        && BigInt(l.blockNumber) >= BigInt(p[0].fromBlock) && BigInt(l.blockNumber) <= BigInt(p[0].toBlock));
+    }
     case 'eth_call': {
       if (p[0].to.toLowerCase() === TOKEN_MESSENGER.toLowerCase()) return contratoABytes32(STELLAR.tokenMessengerMinter);
       return pad(numberToHex(decodeFunctionData({ abi: erc20Abi, data: p[0].data }).functionName === 'allowance' ? c.permiso : 50_000_000n));
@@ -77,7 +85,7 @@ const wallet = createWalletClient({ account: CUENTA, transport: custom({
 
 /** Un primer envio que se firmo y quedo sin minar. */
 async function dejarPendiente(): Promise<() => void> {
-  Object.assign(c, { bloque: 100n, permiso: E1.amount, recibos: new Map(), logs: [], quemas: 0, trasPermiso: null });
+  Object.assign(c, { bloque: 100n, permiso: E1.amount, recibos: new Map(), logs: [], quemas: 0, trasPermiso: null, atraso: 0n, alcanza: 99, limite: null });
   firmadas.length = 0;
   let tx: Tx | null = null;
   const colgada = createWalletClient({ account: CUENTA, transport: custom({
@@ -121,6 +129,19 @@ test('con permiso de mas, el primero entra justo antes o despues de bajarlo', as
   c.trasPermiso = entrar;
   assert.equal(await otraVez(), pad('0xf1'));
   assert.deepEqual([c.quemas, firmadas], [1, ['permiso']]);
+});
+test('el nodo de eventos va atras: no se firma hasta que lo alcanza, y entonces aparece el primero', async () => {
+  const entrar = await dejarPendiente();
+  entrar();
+  c.atraso = 60n; c.alcanza = 3;
+  assert.equal(await otraVez(), pad('0xf1'));
+  assert.deepEqual([c.quemas, firmadas], [1, ['permiso']]);
+});
+test('si la persona sube el limite al reintentar, se detiene', async () => {
+  await dejarPendiente();
+  c.permiso = 0n; c.limite = 10n ** 30n;
+  await assert.rejects(otraVez(), (e) => e instanceof ErrorEnvio && e.codigo === 'permiso-distinto');
+  assert.deepEqual([c.quemas, firmadas], [0, ['permiso']]);
 });
 test('sin gas para las dos firmas se detiene antes de pedirlas', async () => {
   await dejarPendiente();

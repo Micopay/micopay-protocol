@@ -5,8 +5,9 @@
  *
  * Tres reglas que cuidan el dinero:
  * 1. "El RPC no contesto" no es "no hay recibo", y ninguno de los dos cierra un envio.
- * 2. Un hash que alguien registre nunca borra otro: son candidatos, y vale el que
- *    traiga la quema.
+ * 2. El id de un envio es publico en cuanto se firma. Un hash que alguien registre
+ *    nunca borra otro: son candidatos, y cada quema comprobada se entrega por su
+ *    cuenta, aunque dos lleven el mismo id.
  * 3. Los limites son para lo que no se ha comprobado. Una quema real no se rechaza.
  */
 import { StrKey } from '@stellar/stellar-sdk';
@@ -18,10 +19,15 @@ import type { Atestado } from './relayer.js';
 /** esperando → quemado → atestado → llego. `accion` y `espera` se reintentan solos; `fallo` se reabre con otro hash. */
 export type Estado = 'esperando' | 'quemado' | 'atestado' | 'llego' | 'accion' | 'espera' | 'fallo';
 export interface Envio {
-  id: Hex; red: ClaveRed; destino: string; tx: Hash; estado: Estado; creado: number;
+  /** Clave del registro: el id, o `id_tx` si ese id ya tenia otra quema. */
+  id: string;
+  /** El id que va en el hook, cuando no es la clave. */
+  gancho?: Hex; red: ClaveRed; destino: string; tx: Hash; estado: Estado; creado: number;
   /** Otros hashes registrados para el mismo envio (la billetera lo acelero, o alguien puso uno falso). */
   candidatos?: Hash[];
   stellarTx?: string | null; neto7?: string; detalle?: string;
+  /** Cuando se registro el ultimo hash; los tiempos de revision cuentan desde aqui. */
+  visto?: number;
   /** Enlace de pago al que corresponde, si vino de uno. */
   cobro?: Hex;
   /** Lo minimo que llegara segun la quema comprobada (6 decimales). */
@@ -67,6 +73,11 @@ const MAX_IP_HORA = 20;
 const MAX_ENTREGAS_DIA = 100;
 const MAX_COBROS_DIA = 50;
 const MAX_CANDIDATOS = 10;
+/** Consultas a las redes para comprobar un hash en el momento, por minuto. */
+const MAX_COMPROBAR_IP = 10;
+const MAX_COMPROBAR = 60;
+/** Lo que una red puede tardar en una vuelta antes de dejar el resto para la siguiente. */
+const TURNO_RED_MS = 15_000;
 const XLM_MINIMO = 0.2;
 const MINUTO = 60_000;
 const HORA = 60 * MINUTO;
@@ -74,6 +85,12 @@ const DIA = 24 * HORA;
 
 const COMPROBADOS: readonly Estado[] = ['quemado', 'atestado', 'llego', 'accion', 'espera'];
 const comprobado = (e: Envio) => COMPROBADOS.includes(e.estado);
+const idDe = (e: Envio) => e.gancho ?? (e.id as Hex);
+/**
+ * El enlace que paga un envio va en la primera mitad de su id, y el id va firmado en
+ * la quema: nadie puede anotar el pago de otro a su propio enlace.
+ */
+export const LARGO_MARCA = 18;
 
 export interface Respuesta { codigo: number; datos: unknown }
 const r = (codigo: number, datos: unknown): Respuesta => ({ codigo, datos });
@@ -90,34 +107,56 @@ export async function crearMotor(almacen: Almacen, cadenas: Cadenas, cfg: Config
   }
   const redes = new Map<ClaveRed, string | null>(cfg.redes.map((c) => [c, 'sin revisar']));
   let saldo: number | null = null;
+  /** Lo que la base no pudo guardar; se vuelve a intentar en cada vuelta. */
+  const porGuardar = new Set<Envio>();
+  async function guardar(e: Envio): Promise<void> {
+    porGuardar.add(e);
+    await almacen.guardar('envios', e);
+    porGuardar.delete(e);
+  }
 
   async function cambiar(e: Envio, estado: Estado, extra: Partial<Envio> = {}): Promise<void> {
-    if (envios.get(e.id) !== e) return; // lo reemplazo quien demostro la quema
     if (e.estado !== estado) console.log(`${new Date(ahora()).toISOString().slice(11, 19)} ${e.id.slice(0, 10)} ${e.red}: ${estado}`);
     Object.assign(e, { detalle: undefined, proximo: undefined }, extra, { estado });
-    await almacen.guardar('envios', e);
+    await guardar(e);
   }
 
   const buena = (x: Recibo | null) => x?.exito === true && x.quema !== null && x.quema.amount >= MINIMO6;
 
+  const minimoDe = (x: Recibo) => (x.quema!.amount - x.quema!.maxFee).toString();
+  /** Otra quema con un id que ya tenia una: su propio registro. */
+  async function anotarOtra(red: ClaveRed, destino: string, id: Hex, tx: Hash, x: Recibo | null): Promise<Envio> {
+    const e: Envio = { id: `${id}_${tx.slice(2)}`, gancho: id, red, destino, tx, estado: x ? 'quemado' : 'esperando', creado: ahora(), minimo6: x ? minimoDe(x) : undefined };
+    await guardar(e);
+    envios.set(e.id, e);
+    return e;
+  }
+
   /** Un recibo exitoso con nuestra quema, antes de gastar consultas a Circle. */
   async function revisarRecibo(e: Envio): Promise<void> {
     const hashes = [e.tx, ...(e.candidatos ?? [])];
-    let falta = false;
+    const faltan: Hash[] = [];
+    const buenos: { tx: Hash; x: Recibo }[] = [];
     let motivo = 'no-corresponde';
     for (const tx of hashes) {
-      const x = await cadenas.recibo(e.red, tx, e.destino, e.id);
-      if (!x) { falta = true; continue; }
-      if (!x.exito) { motivo = 'revertida'; continue; }
-      if (buena(x)) {
-        return cambiar(e, 'quemado', { tx, candidatos: hashes.filter((h) => h !== tx), minimo6: (x.quema!.amount - x.quema!.maxFee).toString() });
-      }
+      const x = await cadenas.recibo(e.red, tx, e.destino, idDe(e));
+      if (!x) faltan.push(tx);
+      else if (!x.exito) motivo = 'revertida';
+      else if (buena(x)) buenos.push({ tx, x });
     }
     // Llego otro hash mientras se revisaban estos: en la siguiente vuelta.
-    if (1 + (e.candidatos?.length ?? 0) !== hashes.length) return;
-    if (!falta) return cambiar(e, 'fallo', { detalle: motivo });
+    if ([e.tx, ...(e.candidatos ?? [])].join() !== hashes.join()) return;
+    if (buenos.length) {
+      const [primera, ...otras] = buenos as [{ tx: Hash; x: Recibo }, ...{ tx: Hash; x: Recibo }[]];
+      await cambiar(e, 'quemado', { tx: primera.tx, candidatos: undefined, minimo6: minimoDe(primera.x) });
+      // Las demas no se pierden: puede haber dos quemas con el mismo id.
+      for (const o of otras) await anotarOtra(e.red, e.destino, idDe(e), o.tx, o.x);
+      for (const tx of faltan) await anotarOtra(e.red, e.destino, idDe(e), tx, null);
+      return;
+    }
+    if (!faltan.length) return cambiar(e, 'fallo', { detalle: motivo });
     // Nunca es final: se mira cada vez mas espaciado.
-    const edad = ahora() - e.creado;
+    const edad = ahora() - (e.visto ?? e.creado);
     if (edad > 30 * MINUTO && e.detalle !== 'sin-recibo') await cambiar(e, 'esperando', { detalle: 'sin-recibo' });
     e.proximo = edad < 2 * MINUTO ? undefined : ahora() + Math.min(edad / 20, 6 * HORA);
   }
@@ -125,10 +164,8 @@ export async function crearMotor(almacen: Almacen, cadenas: Cadenas, cfg: Config
   const entregasHoy = () => [...envios.values()].filter((e) => e.stellarTx && ahora() - (e.entregado ?? 0) < DIA).length;
 
   async function avanzar(e: Envio): Promise<void> {
-    if (e.estado === 'esperando') await revisarRecibo(e);
-    if (!comprobado(e)) return;
     const edad = ahora() - e.creado;
-    const a = await cadenas.atestacion(e.red, e.tx, e.destino, e.id);
+    const a = await cadenas.atestacion(e.red, e.tx, e.destino, idDe(e));
     if (!a) { e.proximo = edad < 5 * MINUTO ? undefined : ahora() + Math.min(edad / 40, 10 * MINUTO); return; }
     const neto7 = a.datos.neto7.toString();
     if (e.estado === 'quemado') await cambiar(e, 'atestado', { neto7 });
@@ -144,13 +181,13 @@ export async function crearMotor(almacen: Almacen, cadenas: Cadenas, cfg: Config
       return cambiar(e, 'espera', { detalle: 'cupo', proximo: ahora() + 10 * MINUTO });
     }
     const intentos = e.intentos ?? 0;
-    try {
-      const { hash } = await cadenas.entregar(a, intentos);
-      await cambiar(e, 'llego', { stellarTx: hash, neto7, entregado: ahora(), aviso: e.cobro ? 'pendiente' : undefined });
-    } catch (x) {
+    let hash: string | null;
+    try { ({ hash } = await cadenas.entregar(a, intentos)); } catch (x) {
       console.error(`${e.id.slice(0, 10)}: ${(x as Error).message}`);
-      await cambiar(e, 'espera', { detalle: 'reintentando', intentos: intentos + 1, proximo: ahora() + Math.min(5000 * 2 ** Math.min(intentos, 20), 30 * MINUTO) });
+      return cambiar(e, 'espera', { detalle: 'reintentando', intentos: intentos + 1, proximo: ahora() + Math.min(5000 * 2 ** Math.min(intentos, 20), 30 * MINUTO) });
     }
+    // Aparte de la entrega: si la base falla aqui, el dinero ya llego y solo falta guardarlo.
+    await cambiar(e, 'llego', { stellarTx: hash, neto7, entregado: ahora(), aviso: enlaceDe(e) ? 'pendiente' : undefined });
   }
 
   const porIp = new Map<string, number[]>();
@@ -165,42 +202,54 @@ export async function crearMotor(almacen: Almacen, cadenas: Cadenas, cfg: Config
   }
 
   const destinoPermitido = (g: string) => cfg.destinos === null || cfg.destinos.has(g);
-  const comprobar = (red: ClaveRed, tx: Hash, destino: string, id: Hex) =>
-    cadenas.recibo(red, tx, destino, id).then(buena, () => false);
+  const enlaceDe = (e: Envio) => e.cobro ?? [...cobros.values()].find((c) => c.destino === e.destino && c.id.slice(0, LARGO_MARCA) === idDe(e).slice(0, LARGO_MARCA))?.id;
 
-  const verEnvio = (e: Envio) => ({ id: e.id, red: e.red, tx: e.tx, estado: e.estado, stellarTx: e.stellarTx, neto7: e.neto7, detalle: e.detalle });
+  /** Comprobar en el momento cuesta una consulta al RPC: con limite, para que nadie lo agote. */
+  let recientes: { ip: string; t: number }[] = [];
+  async function comprobar(red: ClaveRed, tx: Hash, destino: string, id: Hex, ip: string): Promise<Recibo | null> {
+    recientes = recientes.filter((x) => ahora() - x.t < MINUTO);
+    if (recientes.length >= MAX_COMPROBAR || recientes.filter((x) => x.ip === ip).length >= MAX_COMPROBAR_IP) return null;
+    recientes.push({ ip, t: ahora() });
+    const x = await cadenas.recibo(red, tx, destino, id).catch(() => null);
+    return buena(x) ? x : null;
+  }
+
+  const verEnvio = (e: Envio) => ({ id: idDe(e), red: e.red, tx: e.tx, estado: e.estado, stellarTx: e.stellarTx, neto7: e.neto7, detalle: e.detalle });
   function verCobro(c: Cobro) {
     // Sin el id de cada envio, y solo los comprobados en su red: registrar uno no prueba nada.
-    const suyos = [...envios.values()].filter((e) => e.cobro === c.id && comprobado(e));
+    const suyos = [...envios.values()].filter((e) => comprobado(e) && enlaceDe(e) === c.id);
     const pagado = suyos.reduce((s, e) => s + (e.minimo6 ? BigInt(e.minimo6) : BigInt(e.neto7 ?? 0) / 10n), 0n) >= BigInt(c.neto6);
     return { ...c, red: cfg.red, pagado, pagos: suyos.map(({ red, tx, estado, stellarTx, neto7 }) => ({ red, tx, estado, stellarTx, neto7 })) };
   }
 
   /** Dos altas del mismo id a la vez no deben pisarse. */
   const registrando = new Map<string, Promise<Respuesta>>();
+  /** Responde siempre por la quema de ESE hash, no por la primera que uso el id. */
   async function registrar(b: Record<string, unknown>, ip: string): Promise<Respuesta> {
     const [id, tx, red, destino] = [b.id as Hex, b.tx as Hash, b.red as ClaveRed, b.destino as string];
-    // Un enlace equivocado no invalida el envio: solo no se le anota.
-    const cobro = cobros.get(String(b.cobro));
-    const suyo = cobro?.destino === destino ? cobro.id : undefined;
-    const previo = envios.get(id);
-    if (previo && (previo.red !== red || previo.destino !== destino)) {
-      // Alguien pudo apartar el id antes: vale quien demuestre la quema.
-      if (comprobado(previo) || !(await comprobar(red, tx, destino, id))) return error(409, 'id-en-uso');
-    } else if (previo) {
-      if (comprobado(previo) || previo.tx === tx || previo.candidatos?.includes(tx)) return r(200, verEnvio(previo));
-      const candidatos = [...(previo.candidatos ?? []), tx];
-      if (candidatos.length > MAX_CANDIDATOS) {
-        if (!(await comprobar(red, tx, destino, id))) return error(429, 'limite');
-        candidatos.shift();
-      }
-      await cambiar(previo, 'esperando', { candidatos, cobro: previo.cobro ?? suyo });
-      return r(200, verEnvio(previo));
-    } else if (!permitido(ip) && !(await comprobar(red, tx, destino, id))) return error(429, 'limite');
-    const e: Envio = { id, red, destino, tx, estado: 'esperando', creado: ahora(), cobro: suyo };
-    await almacen.guardar('envios', e);
-    envios.set(e.id, e);
-    return r(201, verEnvio(e));
+    const mismos = [...envios.values()].filter((e) => idDe(e) === id);
+    const iguales = mismos.filter((e) => e.red === red && e.destino === destino);
+    const conocido = iguales.find((e) => e.tx === tx || e.candidatos?.includes(tx));
+    if (conocido) {
+      // Hay alguien esperando en la pantalla: que no le toque la espera larga.
+      if (conocido.estado === 'esperando' && conocido.proximo) conocido.proximo = Math.min(conocido.proximo, ahora() + 30_000);
+      return r(200, verEnvio(conocido));
+    }
+    const abierto = iguales.find((e) => !comprobado(e));
+    if (abierto && (abierto.candidatos?.length ?? 0) < MAX_CANDIDATOS && permitido(ip)) {
+      await cambiar(abierto, 'esperando', { candidatos: [...(abierto.candidatos ?? []), tx], visto: ahora() });
+      return r(200, verEnvio(abierto));
+    }
+    if (!mismos.length && permitido(ip)) {
+      const e: Envio = { id, red, destino, tx, estado: 'esperando', creado: ahora() };
+      await guardar(e);
+      envios.set(e.id, e);
+      return r(201, verEnvio(e));
+    }
+    // El id ya esta usado o se acabo el cupo: entra solo quien demuestre la quema.
+    const x = await comprobar(red, tx, destino, id, ip);
+    if (!x) return mismos.length && !abierto ? error(409, 'id-en-uso') : error(429, 'limite');
+    return r(201, verEnvio(await anotarOtra(red, destino, id, tx, x)));
   }
 
   return {
@@ -240,8 +289,10 @@ export async function crearMotor(almacen: Almacen, cadenas: Cadenas, cfg: Config
     /** Lo que la app pregunta ANTES de pedir una firma: despues ya no hay vuelta atras. */
     condiciones(destino: string): Respuesta {
       if (!StrKey.isValidEd25519PublicKey(destino)) return error(400, 'datos-invalidos');
+      const porEntregar = [...envios.values()].filter((e) => comprobado(e) && e.estado !== 'llego').length;
       return r(200, {
-        red: cfg.red, permitido: destinoPermitido(destino), operativo: saldo !== null && saldo >= XLM_MINIMO,
+        red: cfg.red, permitido: destinoPermitido(destino),
+        operativo: saldo !== null && saldo >= XLM_MINIMO && entregasHoy() + porEntregar < MAX_ENTREGAS_DIA * 0.9,
         minimo6: MINIMO6.toString(), tope6: cfg.tope6.toString(),
         redes: cfg.redes.filter((c) => redes.get(c) === null),
       });
@@ -261,7 +312,7 @@ export async function crearMotor(almacen: Almacen, cadenas: Cadenas, cfg: Config
       const e = envios.get(id);
       if (e?.aviso !== 'pendiente') return error(404, 'no-existe');
       e.aviso = 'enviado';
-      await almacen.guardar('envios', e);
+      await guardar(e);
       return r(200, { ok: true });
     },
     /** Saldo y estado de cada red. Una que falla se apaga sola y vuelve sola. */
@@ -274,15 +325,27 @@ export async function crearMotor(almacen: Almacen, cadenas: Cadenas, cfg: Config
         })),
       ]);
     },
-    /** Una vuelta. De uno en uno: una cuenta de Stellar no puede enviar dos transacciones a la vez. */
+    /**
+     * Una vuelta. Los recibos, cada red por su lado: una colgada no frena a las demas.
+     * Las entregas, de una en una: una cuenta de Stellar no puede enviar dos
+     * transacciones a la vez.
+     */
     async vuelta(): Promise<void> {
-      for (const e of [...envios.values()]) {
-        if (e.estado === 'llego' || e.estado === 'fallo' || (e.proximo ?? 0) > ahora()) continue;
-        try { await avanzar(e); } catch (x) {
+      for (const e of [...porGuardar]) await guardar(e).catch((x: Error) => console.error(`base: ${x.message}`));
+      const toca = (e: Envio) => (e.proximo ?? 0) <= ahora();
+      const intentar = async (e: Envio, f: (e: Envio) => Promise<void>) => {
+        try { await f(e); } catch (x) {
           console.error(`${e.id.slice(0, 10)}: ${(x as Error).message.split('\n')[0]}`);
-          e.proximo = ahora() + 15_000;
+          e.proximo = ahora() + Math.max(15_000, Math.min((ahora() - (e.visto ?? e.creado)) / 40, 10 * MINUTO));
         }
-      }
+      };
+      await Promise.all(cfg.redes.map(async (red) => {
+        const fin = ahora() + TURNO_RED_MS;
+        // Primero los mas nuevos: los viejos sin recibo casi nunca aparecen.
+        const suyos = [...envios.values()].filter((e) => e.red === red && e.estado === 'esperando' && toca(e));
+        for (const e of suyos.sort((a, b) => (b.visto ?? b.creado) - (a.visto ?? a.creado))) { if (ahora() > fin) break; await intentar(e, revisarRecibo); }
+      }));
+      for (const e of [...envios.values()]) if (comprobado(e) && e.estado !== 'llego' && toca(e)) await intentar(e, avanzar);
     },
   };
 }

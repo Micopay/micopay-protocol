@@ -31,9 +31,8 @@ async function pedir<T>(ruta: string, cuerpo?: object, token?: string): Promise<
   return (await r.json()) as T;
 }
 
-export const registrarEnvio = (i: EnvioGuardado & { tx: Hash; cobro?: Hex }) =>
-  pedir<EnvioServicio>('/envios', { id: i.id, red: i.red, destino: i.destino, tx: i.tx, cobro: i.cobro });
-export const consultarEnvio = (id: string) => pedir<EnvioServicio>(`/envios/${id}`);
+export const registrarEnvio = (i: EnvioGuardado & { tx: Hash }) =>
+  pedir<EnvioServicio>('/envios', { id: i.id, red: i.red, destino: i.destino, tx: i.tx });
 /** Solo el monto: la cuenta y el nombre los pone el servidor segun la sesion. */
 export const crearCobro = (neto6: string, token: string) => pedir<CobroServicio>('/cobros', { neto6 }, token);
 export const consultarCobro = (id: string) => pedir<CobroServicio>(`/cobros/${id}`);

@@ -12,6 +12,21 @@ import { corta, tengo6 } from '../../components/otraRed/formato';
 /** Despues de esto una firma pedida y sin rastro en la cadena se da por no hecha. */
 const SIN_RASTRO_MS = 10 * 60_000;
 
+/**
+ * Un solo envio a la vez en todas las pestanas: dos firmando a la vez podrian pagar
+ * doble, o una darle permiso a la otra. Devuelve null si ya hay uno en marcha.
+ */
+async function enTurno<R>(f: () => Promise<R>): Promise<R | null> {
+  if (!navigator.locks) return f();
+  return navigator.locks.request('micopay-envio', { ifAvailable: true }, (turno) => (turno ? f() : null)) as Promise<R | null>;
+}
+
+/** Mitad del enlace que se paga, si lo hay, y el resto al azar. La quema firma este id. */
+function nuevoId(cobro?: string): `0x${string}` {
+  const azar = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+  return cobro ? `0x${cobro.slice(2, 18)}${azar.slice(18)}` : azar;
+}
+
 /** Red propuesta (o elegida) y cuanto sale de ella para que lleguen `neto6`. */
 export function useMonto(neto6: bigint) {
   const conectada = useConectada();
@@ -74,17 +89,22 @@ export function useEnvio<T extends EnvioGuardado>(almacen: Almacen<T>) {
     const r = REDES[red];
     return codigo === 'sin-gas' ? t('otraRed.errNoGas', { gas: r.gas, network: r.nombre })
       : codigo === 'sin-usdc' ? t('otraRed.errNoUsdc', { network: r.nombre })
-        : (e as Error).message === 'sin-guardar' ? t('otraRed.errStorage') : null;
+        : codigo === 'permiso-distinto' ? t('otraRed.errLimit')
+          : (e as Error).message === 'sin-guardar' ? t('otraRed.errStorage') : null;
   };
   const guardar = (i: T) => { try { almacen.guardar(i); } catch (e) { throw new Error('sin-guardar', { cause: e }); } };
 
-  const enviar = async (p: {
+  type Envio = {
     red: ClaveRed; monto: { amount: bigint; maxFee: bigint }; destino: string; cuenta: `0x${string}`;
     extra: Omit<T, keyof EnvioGuardado>;
     /** Ultima comprobacion de quien llama; un texto detiene el envio. */
     antes?: () => Promise<string | null>;
-  }) => {
+  };
+  const enviar = async (p: Envio) => {
     if (firma) return;
+    if ((await enTurno(async () => { await firmarEnvio(p); return true; })) === null) setError(t('otraRed.errBusy'));
+  };
+  const firmarEnvio = async (p: Envio) => {
     // Nunca en silencio: la persona ya toco el boton.
     if (enCurso(almacen.leer())) { setError(t('otraRed.errBusy')); return; }
     const { red, monto, destino, cuenta } = p;
@@ -96,7 +116,7 @@ export function useEnvio<T extends EnvioGuardado>(almacen: Almacen<T>) {
       if (no) { setError(no); return; }
       const desdeBloque = (await cliente(r).getBlockNumber()).toString();
       const base = {
-        ...p.extra, id: bytesToHex(crypto.getRandomValues(new Uint8Array(16))), destino, red, cuenta,
+        ...p.extra, id: nuevoId((p.extra as { cobro?: string }).cobro), destino, red, cuenta,
         amount: monto.amount.toString(), maxFee: monto.maxFee.toString(), paso: 'permiso', desdeBloque, creado: Date.now(),
       } as unknown as T;
       const wallet = await firmarEn(r);
@@ -128,8 +148,12 @@ export function useEnvio<T extends EnvioGuardado>(almacen: Almacen<T>) {
    * nunca se borra el registro.
    */
   const reintentar = async (antes?: () => Promise<string | null>) => {
+    if (firma) return;
+    if ((await enTurno(async () => { await firmarOtraVez(antes); return true; })) === null) setError(t('otraRed.errBusy'));
+  };
+  const firmarOtraVez = async (antes?: () => Promise<string | null>) => {
     const i = almacen.leer();
-    if (firma || !i || !enCurso(i) || i.paso === 'llego') return;
+    if (!i || !enCurso(i) || i.paso === 'llego') return;
     if (conectada?.cuenta.toLowerCase() !== i.cuenta.toLowerCase()) { setError(t('otraRed.errOtherWallet', { account: corta(i.cuenta) })); return; }
     const r = REDES[i.red];
     const monto = { amount: BigInt(i.amount), maxFee: BigInt(i.maxFee) };
